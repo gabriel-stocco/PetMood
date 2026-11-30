@@ -21,11 +21,16 @@ import DateTimePicker, {
 import { LinearGradient } from 'expo-linear-gradient';
 import Svg, { Circle, Path, Polygon } from 'react-native-svg';
 import { CustomScrollView } from '../components/CustomScrollView';
+import {
+  DatePickerField,
+  DatePickerFieldHandle,
+} from '../components/DatePickerField';
 import { KeyboardAwareModalOverlay } from '../components/KeyboardAwareModalOverlay';
 import { useApp } from '../context/AppContext';
 import { ApiError } from '../services/api';
 import {
   ensureExpoNotificationPermissions,
+  formatTimeHHMM,
   getAcceptedChannels,
   getDisabledSelectedChannels,
 } from '../services/eventNotifications';
@@ -37,11 +42,9 @@ import {
 } from '../types';
 import {
   formatDateDisplay,
-  formatDateInputDDMMYYYY,
   getTodayDisplay,
   getTodayISO,
   toDisplayDate,
-  toISODate,
   validateDateInput,
 } from '../utils/date';
 import {
@@ -123,6 +126,7 @@ export const EventsScreen: React.FC = () => {
     usuario,
     animais,
     eventos,
+    snoozedAlarms,
     addEvent,
     editEvent,
     removeEvent,
@@ -158,6 +162,7 @@ export const EventsScreen: React.FC = () => {
   );
   const [timeAlertVisible, setTimeAlertVisible] = useState<boolean>(false);
   const [saveConfirmVisible, setSaveConfirmVisible] = useState<boolean>(false);
+  const [deleteConfirmVisible, setDeleteConfirmVisible] = useState<boolean>(false);
   const [selectionMode, setSelectionMode] = useState<boolean>(false);
   const [selectedEventIds, setSelectedEventIds] = useState<string[]>([]);
   const [bulkDeleteConfirmVisible, setBulkDeleteConfirmVisible] =
@@ -200,7 +205,7 @@ export const EventsScreen: React.FC = () => {
 
   const formScrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
   const tituloInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
-  const diaInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
+  const diaInputRef = useRef<DatePickerFieldHandle | null>(null);
   const horarioInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
   const phoneInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
 
@@ -693,7 +698,7 @@ export const EventsScreen: React.FC = () => {
     });
     if (!dateCheck.valid) {
       setFieldErrors((p) => ({ ...p, dia: true }));
-      setFormError(dateCheck.error || 'Informe a data no formato dd-mm-aaaa.');
+      setFormError(dateCheck.error || 'Informe a data no formato dd/mm/aaaa.');
       return;
     }
 
@@ -787,7 +792,7 @@ export const EventsScreen: React.FC = () => {
             : 'Preencha os campos obrigatórios destacados em vermelho.'
         );
       } else if (diaErr) {
-        setFormError(dateCheck.error || 'Informe uma data válida no formato dd-mm-aaaa.');
+        setFormError(dateCheck.error || 'Informe uma data válida no formato dd/mm/aaaa.');
       } else if (horarioRequiredErr) {
         setFormError('O campo Horário é obrigatório para salvar o alarme.');
       } else {
@@ -824,33 +829,27 @@ export const EventsScreen: React.FC = () => {
 
   const handleDeleteEvent = () => {
     if (!evId) return;
-    Alert.alert(
-      'Confirmar Exclusão',
-      'Tem certeza que deseja excluir este registro?',
-      [
-        { text: 'Cancelar', style: 'cancel' },
-        {
-          text: 'Excluir',
-          style: 'destructive',
-          onPress: async () => {
-            setSaving(true);
-            try {
-              await removeEvent(evId);
-              setFormModalVisible(false);
-            } catch (error) {
-              Alert.alert(
-                'Erro ao excluir',
-                error instanceof ApiError
-                  ? error.message
-                  : 'Não foi possível excluir o evento.'
-              );
-            } finally {
-              setSaving(false);
-            }
-          },
-        },
-      ]
-    );
+    setDeleteConfirmVisible(true);
+  };
+
+  const handleConfirmDeleteEvent = async () => {
+    if (!evId) return;
+    setSaving(true);
+    try {
+      await removeEvent(evId);
+      setDeleteConfirmVisible(false);
+      setFormModalVisible(false);
+    } catch (error) {
+      setDeleteConfirmVisible(false);
+      Alert.alert(
+        'Erro ao excluir',
+        error instanceof ApiError
+          ? error.message
+          : 'Não foi possível excluir o evento.'
+      );
+    } finally {
+      setSaving(false);
+    }
   };
 
   const toggleFormAnimal = (id: string) => {
@@ -1018,7 +1017,18 @@ export const EventsScreen: React.FC = () => {
                   )}
 
                   {upcomingFilteredEvents.map((ev) => {
-                    const timeText = ev.horario ? ` às ${ev.horario}` : '';
+                    const snoozeTargetMs =
+                      ev.tipo_evento === 'Alarme' && ev.alarme_ligado
+                        ? snoozedAlarms[ev.id_evento]
+                        : undefined;
+                    const activeSnoozeTime =
+                      snoozeTargetMs && snoozeTargetMs > Date.now()
+                        ? formatTimeHHMM(snoozeTargetMs)
+                        : null;
+                    const displayHorario = activeSnoozeTime || ev.horario;
+                    const timeText = displayHorario
+                      ? ` às ${displayHorario}`
+                      : '';
                     const alarmInfo =
                       ev.tipo_evento === 'Alarme'
                         ? ` • ${
@@ -1078,6 +1088,13 @@ export const EventsScreen: React.FC = () => {
                                 {ev.tipo_evento}
                               </Text>
                             </View>
+                            {activeSnoozeTime ? (
+                              <View style={styles.snoozeBadge}>
+                                <Text style={styles.snoozeBadgeText}>
+                                  Soneca • padrão {ev.horario || '--:--'}
+                                </Text>
+                              </View>
+                            ) : null}
                             <Text style={styles.eventPetsNames}>
                               • {getAnimalNames(ev.animal)}
                               {alarmInfo}
@@ -1388,6 +1405,15 @@ export const EventsScreen: React.FC = () => {
               ) : (
                 <View style={styles.eventsList}>
                   {dayModalEvents.map((ev) => {
+                    const snoozeTargetMs = snoozedAlarms[ev.id_evento];
+                    const activeSnoozeTime =
+                      ev.tipo_evento === 'Alarme' &&
+                      ev.alarme_ligado &&
+                      snoozeTargetMs &&
+                      snoozeTargetMs > Date.now()
+                        ? formatTimeHHMM(snoozeTargetMs)
+                        : null;
+                    const displayHorario = activeSnoozeTime || ev.horario;
                     const localText =
                       ev.tipo_evento !== 'Alarme' && ev.local
                         ? ` • ${ev.local}`
@@ -1409,13 +1435,20 @@ export const EventsScreen: React.FC = () => {
                                 {ev.tipo_evento}
                               </Text>
                             </View>
+                            {activeSnoozeTime ? (
+                              <View style={styles.snoozeBadge}>
+                                <Text style={styles.snoozeBadgeText}>
+                                  Soneca • padrão {ev.horario || '--:--'}
+                                </Text>
+                              </View>
+                            ) : null}
                             <Text style={styles.eventPetsNames}>
                               • {getAnimalNames(ev.animal)}
                             </Text>
                           </View>
                           <Text style={styles.eventTitle}>{ev.titulo}</Text>
                           <Text style={styles.eventDatetime}>
-                            {ev.horario || 'Sem horário'}
+                            {displayHorario || 'Sem horário'}
                             {localText}
                           </Text>
                         </View>
@@ -1466,50 +1499,68 @@ export const EventsScreen: React.FC = () => {
                 </View>
               ) : (
                 <View style={styles.eventsList}>
-                  {allAlarms.map((alarm) => (
-                    <View
-                      key={alarm.id_evento}
-                      style={[
-                        styles.alarmItemCard,
-                        !alarm.alarme_ligado && styles.alarmItemCardInactive,
-                      ]}
-                    >
-                      <TouchableOpacity
-                        activeOpacity={0.8}
-                        onPress={() =>
-                          openEditEvent(alarm.id_evento, 'Alarme', true)
-                        }
-                        style={styles.alarmItemMain}
+                  {allAlarms.map((alarm) => {
+                    const snoozeTargetMs = alarm.alarme_ligado
+                      ? snoozedAlarms[alarm.id_evento]
+                      : undefined;
+                    const activeSnoozeTime =
+                      snoozeTargetMs && snoozeTargetMs > Date.now()
+                        ? formatTimeHHMM(snoozeTargetMs)
+                        : null;
+                    return (
+                      <View
+                        key={alarm.id_evento}
+                        style={[
+                          styles.alarmItemCard,
+                          !alarm.alarme_ligado && styles.alarmItemCardInactive,
+                        ]}
                       >
-                        <Text style={styles.alarmTimeLarge}>
-                          {alarm.horario || '--:--'}
-                        </Text>
-                        <Text style={styles.eventTitle} numberOfLines={1}>
-                          {alarm.titulo}
-                        </Text>
-                        <View style={styles.eventTagRow}>
-                          <View style={styles.eventTypeBadge}>
-                            <Text style={styles.eventTypeBadgeText}>
-                              {alarm.frequencia || 'Uma vez'}
+                        <TouchableOpacity
+                          activeOpacity={0.8}
+                          onPress={() =>
+                            openEditEvent(alarm.id_evento, 'Alarme', true)
+                          }
+                          style={styles.alarmItemMain}
+                        >
+                          <View style={styles.alarmTimeRow}>
+                            <Text style={styles.alarmTimeLarge}>
+                              {activeSnoozeTime || alarm.horario || '--:--'}
+                            </Text>
+                            {activeSnoozeTime ? (
+                              <View style={styles.snoozeBadge}>
+                                <Text style={styles.snoozeBadgeText}>
+                                  Soneca • padrão {alarm.horario || '--:--'}
+                                </Text>
+                              </View>
+                            ) : null}
+                          </View>
+                          <Text style={styles.eventTitle} numberOfLines={1}>
+                            {alarm.titulo}
+                          </Text>
+                          <View style={styles.eventTagRow}>
+                            <View style={styles.eventTypeBadge}>
+                              <Text style={styles.eventTypeBadgeText}>
+                                {alarm.frequencia || 'Uma vez'}
+                              </Text>
+                            </View>
+                            <Text style={styles.eventPetsNames}>
+                              • {getAnimalNames(alarm.animal)}
                             </Text>
                           </View>
-                          <Text style={styles.eventPetsNames}>
-                            • {getAnimalNames(alarm.animal)}
-                          </Text>
-                        </View>
-                      </TouchableOpacity>
+                        </TouchableOpacity>
 
-                      <Switch
-                        value={alarm.alarme_ligado}
-                        onValueChange={(val) =>
-                          handleQuickToggleAlarm(alarm, val)
-                        }
-                        trackColor={{ false: '#EBD7C3', true: '#D96B08' }}
-                        thumbColor="#FFFFFF"
-                        accessibilityLabel={`Ativar alarme ${alarm.titulo}`}
-                      />
-                    </View>
-                  ))}
+                        <Switch
+                          value={alarm.alarme_ligado}
+                          onValueChange={(val) =>
+                            handleQuickToggleAlarm(alarm, val)
+                          }
+                          trackColor={{ false: '#EBD7C3', true: '#D96B08' }}
+                          thumbColor="#FFFFFF"
+                          accessibilityLabel={`Ativar alarme ${alarm.titulo}`}
+                        />
+                      </View>
+                    );
+                  })}
                 </View>
               )}
             </CustomScrollView>
@@ -1658,22 +1709,22 @@ export const EventsScreen: React.FC = () => {
                 <View style={styles.formRow}>
                   <View style={[styles.formGroup, styles.flex]}>
                     <Text style={styles.formLabel}>Dia *</Text>
-                    <TextInput
+                    <DatePickerField
                       ref={diaInputRef}
                       value={evDia}
-                      onChangeText={(txt) => {
-                        setEvDia(formatDateInputDDMMYYYY(txt));
+                      onChange={(nextDate) => {
+                        setEvDia(nextDate);
                         if (fieldErrors.dia) setFieldErrors((p) => ({ ...p, dia: false }));
                         setFormError(null);
                       }}
-                      placeholder="dd-mm-aaaa"
-                      placeholderTextColor="#9E8A78"
-                      keyboardType="number-pad"
-                      maxLength={10}
-                      style={[
-                        styles.formInput,
-                        fieldErrors.dia && styles.inputError,
-                      ]}
+                      allowFuture
+                      required
+                      disabled={saving}
+                      hasError={Boolean(fieldErrors.dia)}
+                      placeholder="dd/mm/aaaa"
+                      accessibilityLabel="Selecionar dia do evento"
+                      modalTitle="Selecionar Dia"
+                      height={42}
                     />
                   </View>
 
@@ -2293,6 +2344,76 @@ export const EventsScreen: React.FC = () => {
                 style={[styles.footerBtn, styles.btnPrimary]}
               >
                 <Text style={styles.btnWhiteText}>Confirmar</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal 8B: Confirmação de Exclusão Individual */}
+      <Modal
+        visible={deleteConfirmVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!saving) setDeleteConfirmVisible(false);
+        }}
+      >
+        <View style={styles.modalOverlay}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => {
+              if (!saving) setDeleteConfirmVisible(false);
+            }}
+            accessibilityLabel="Fechar pop-up"
+          />
+          <View style={[styles.modalBox, styles.smallModalBox]}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>
+                Excluir {evTipo === 'Alarme' ? 'Alarme' : 'Evento'}
+              </Text>
+              <TouchableOpacity
+                disabled={saving}
+                onPress={() => setDeleteConfirmVisible(false)}
+              >
+                <Text style={styles.modalClose}>×</Text>
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.modalMessage}>
+              Tem certeza que deseja excluir permanentemente este{' '}
+              {evTipo === 'Alarme' ? 'alarme' : 'evento'}
+              {evTitulo.trim() ? (
+                <>
+                  {' '}
+                  <Text style={styles.boldText}>
+                    &ldquo;{evTitulo.trim()}&rdquo;
+                  </Text>
+                </>
+              ) : null}
+              ? Esta ação não pode ser desfeita.
+            </Text>
+            <View style={styles.modalFooter}>
+              <TouchableOpacity
+                activeOpacity={0.85}
+                disabled={saving}
+                onPress={() => setDeleteConfirmVisible(false)}
+                style={[styles.footerBtn, styles.btnSecondary]}
+              >
+                <Text style={styles.btnSecondaryText}>Cancelar</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                activeOpacity={0.85}
+                disabled={saving}
+                onPress={() => {
+                  void handleConfirmDeleteEvent();
+                }}
+                style={[styles.footerBtn, styles.btnDanger]}
+              >
+                {saving ? (
+                  <ActivityIndicator color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.btnWhiteText}>Sim, excluir</Text>
+                )}
               </TouchableOpacity>
             </View>
           </View>
@@ -3192,5 +3313,24 @@ const styles = StyleSheet.create({
   },
   disabledBtn: {
     opacity: 0.5,
+  },
+  alarmTimeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  snoozeBadge: {
+    backgroundColor: '#FFF3E6',
+    borderWidth: 1,
+    borderColor: '#D96B08',
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  snoozeBadgeText: {
+    fontSize: 10.5,
+    fontFamily: 'PlusJakartaSans_700Bold',
+    color: '#D96B08',
   },
 });

@@ -4,7 +4,14 @@ import { ApiError } from '../services/api';
 import type { GeneroAnimal } from '../types';
 import { PhotoSourceModal } from '../components/PhotoSourceModal';
 import { SpeciesDropdown, type SpeciesDropdownHandle } from '../components/SpeciesDropdown';
-import { formatDateInputDDMMYYYY, validateDateInput } from '../utils/date';
+import { DatePickerField } from '../components/DatePickerField';
+import { SelectModalField } from '../components/SelectModalField';
+import { validateDateInput } from '../utils/date';
+
+const ANIMAL_GENDER_OPTIONS = [
+  { value: 'Macho', label: 'Macho' },
+  { value: 'Fêmea', label: 'Fêmea' },
+] as const;
 
 export const AddAnimalScreen: React.FC = () => {
   const { addAnimal, setActiveTab, openPhotoViewer } = useApp();
@@ -30,7 +37,7 @@ export const AddAnimalScreen: React.FC = () => {
 
   const nomeRef = useRef<HTMLInputElement | null>(null);
   const speciesRef = useRef<SpeciesDropdownHandle | null>(null);
-  const generoRef = useRef<HTMLSelectElement | null>(null);
+  const generoRef = useRef<HTMLButtonElement | null>(null);
   const nascimentoRef = useRef<HTMLInputElement | null>(null);
 
   const handleSelectPhoto = (dataUrl: string, pickedFileName: string) => {
@@ -71,7 +78,7 @@ export const AddAnimalScreen: React.FC = () => {
     if (!birthCheck.valid) {
       setFieldErrors({ nascimento: true });
       setErrorMessage(
-        birthCheck.error || 'Informe uma data de nascimento válida no formato dd-mm-aaaa.'
+        birthCheck.error || 'Informe uma data de nascimento válida no formato dd/mm/aaaa.'
       );
       nascimentoRef.current?.focus({ preventScroll: true });
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -158,24 +165,22 @@ export const AddAnimalScreen: React.FC = () => {
           </div>
           <div className="flex flex-col gap-1">
             <label className="text-[13px] font-semibold text-[#8A4505]">Gênero *</label>
-            <select
+            <SelectModalField
               ref={generoRef}
               value={genero}
-              onChange={(e) => {
-                setGenero(e.target.value as GeneroAnimal);
+              options={ANIMAL_GENDER_OPTIONS}
+              modalTitle="Selecionar Gênero"
+              placeholder="Selecione..."
+              disabled={saving}
+              hasError={Boolean(fieldErrors.genero)}
+              theme="orange"
+              size="md"
+              aria-label="Gênero"
+              onChange={(val) => {
+                setGenero(val as GeneroAnimal);
                 if (fieldErrors.genero) setFieldErrors((p) => ({ ...p, genero: false }));
               }}
-              aria-invalid={fieldErrors.genero || undefined}
-              className={`h-11 bg-[#FFFDFB] rounded-xl px-3 text-[14px] text-[#6E3906] outline-none ${
-                fieldErrors.genero
-                  ? 'border-[2.5px] border-[#E63946] focus:border-[#E63946]'
-                  : 'border-[1.5px] border-[#EBD7C3] focus:border-[#D96B08]'
-              }`}
-            >
-              <option value="">Selecione...</option>
-              <option value="Macho">Macho</option>
-              <option value="Fêmea">Fêmea</option>
-            </select>
+            />
           </div>
         </div>
 
@@ -192,23 +197,19 @@ export const AddAnimalScreen: React.FC = () => {
           </div>
           <div className="flex flex-col gap-1">
             <label className="text-[13px] font-semibold text-[#8A4505]">Nascimento</label>
-            <input
+            <DatePickerField
               ref={nascimentoRef}
-              type="text"
-              inputMode="numeric"
-              maxLength={10}
-              placeholder="dd-mm-aaaa"
               value={dataNascimento}
-              onChange={(e) => {
-                setDataNascimento(formatDateInputDDMMYYYY(e.target.value));
+              onChange={(val) => {
+                setDataNascimento(val);
                 if (fieldErrors.nascimento) setFieldErrors((p) => ({ ...p, nascimento: false }));
               }}
-              aria-invalid={fieldErrors.nascimento || undefined}
-              className={`h-11 bg-[#FFFDFB] rounded-xl px-2.5 text-[13.5px] text-[#6E3906] outline-none ${
-                fieldErrors.nascimento
-                  ? 'border-[2.5px] border-[#E63946] focus:border-[#E63946]'
-                  : 'border-[1.5px] border-[#EBD7C3] focus:border-[#D96B08]'
-              }`}
+              disabled={saving}
+              hasError={Boolean(fieldErrors.nascimento)}
+              allowFuture={false}
+              theme="orange"
+              size="md"
+              aria-label="Nascimento"
             />
           </div>
         </div>

@@ -23,10 +23,12 @@ export interface AlarmNotificationPayload {
   id_evento: string;
   titulo: string;
   horario: string;
+  originalHorario?: string;
   animaisNomes: string;
   frequencia?: string;
   data?: string;
   isAlarm: boolean;
+  isSnooze?: boolean;
   ringKey?: string;
   snoozeId?: string;
   snoozeTargetMs?: number;
@@ -141,6 +143,55 @@ export function formatTimeHHMM(ms: number): string {
   const hh = String(dt.getHours()).padStart(2, '0');
   const mm = String(dt.getMinutes()).padStart(2, '0');
   return `${hh}:${mm}`;
+}
+
+/**
+ * Computes the next snooze timestamp by adding `minutes` (default 5) to the alarm's
+ * scheduled trigger time (e.g. 08:00 -> 08:05 -> 08:10). If due to late interaction
+ * or OS delay that timestamp is already <= now + 15s, advances in `minutes` steps
+ * until safely in the future.
+ */
+export function computeSnoozeTriggerAtMs(
+  baseTriggerMs: number | null | undefined,
+  nowMs = Date.now(),
+  minutes = 5,
+  fallbackHorario?: string
+): number {
+  const safeMinutes = Math.max(1, Math.round(minutes));
+  const stepMs = safeMinutes * 60 * 1000;
+
+  let base =
+    typeof baseTriggerMs === 'number' &&
+    Number.isFinite(baseTriggerMs) &&
+    baseTriggerMs > 0
+      ? baseTriggerMs
+      : 0;
+
+  if (!base && fallbackHorario && /^\d{2}:\d{2}$/.test(fallbackHorario.trim())) {
+    const [hh, mm] = fallbackHorario.trim().split(':').map(Number);
+    if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {
+      const todayAt = new Date(nowMs);
+      todayAt.setHours(hh, mm, 0, 0);
+      if (Math.abs(nowMs - todayAt.getTime()) <= 12 * 60 * 60 * 1000) {
+        base = todayAt.getTime();
+      }
+    }
+  }
+
+  if (!base) {
+    base = nowMs;
+  }
+
+  let candidate = base + stepMs;
+  let guard = 0;
+  while (candidate <= nowMs + 15_000 && guard < 1440) {
+    candidate += stepMs;
+    guard += 1;
+  }
+  if (candidate <= nowMs + 15_000) {
+    candidate = nowMs + stepMs;
+  }
+  return candidate;
 }
 
 export function getEventOccurrenceSuppressionKeys(
@@ -533,21 +584,26 @@ function buildAlarmContentData(
   isAlarm: boolean,
   extra?: {
     horario?: string;
+    originalHorario?: string;
+    isSnooze?: boolean;
     ringKey?: string;
     snoozeId?: string;
     snoozeTargetMs?: number;
     source?: 'scheduled' | 'foreground';
   }
 ): AlarmNotificationPayload & { janela: ReminderWindowKey } {
+  const originalHorario = extra?.originalHorario || ev.horario || '09:00';
   return {
     id_evento: ev.id_evento,
     titulo: ev.titulo,
     horario: extra?.horario || ev.horario || '09:00',
+    originalHorario,
     animaisNomes,
     frequencia: ev.frequencia || '',
     data: ev.data,
     janela,
     isAlarm,
+    ...(extra?.isSnooze ? { isSnooze: true } : {}),
     ...(extra?.ringKey ? { ringKey: extra.ringKey } : {}),
     ...(extra?.snoozeId ? { snoozeId: extra.snoozeId } : {}),
     ...(extra?.snoozeTargetMs ? { snoozeTargetMs: extra.snoozeTargetMs } : {}),
@@ -918,6 +974,8 @@ export async function scheduleExpoSnoozeAlarm(
   options?: {
     snoozeId?: string;
     triggerAtMs?: number;
+    baseTriggerMs?: number;
+    originalHorario?: string;
     cancelIdentifiers?: string[];
   }
 ): Promise<{ snoozeId: string; triggerAtMs: number } | null> {
@@ -932,8 +990,15 @@ export async function scheduleExpoSnoozeAlarm(
       return null;
     }
 
+    const originalHorario = options?.originalHorario || ev.horario || '09:00';
     const triggerAtMs =
-      options?.triggerAtMs ?? Date.now() + Math.max(1, minutes) * 60 * 1000;
+      options?.triggerAtMs ??
+      computeSnoozeTriggerAtMs(
+        options?.baseTriggerMs,
+        Date.now(),
+        minutes,
+        originalHorario
+      );
     const snoozeId =
       options?.snoozeId ?? `alarm-snooze-${ev.id_evento}-${triggerAtMs}`;
     const snoozeHorario = formatTimeHHMM(triggerAtMs);
@@ -956,7 +1021,7 @@ export async function scheduleExpoSnoozeAlarm(
       identifier: snoozeId,
       content: {
         title: '⏰ Alarme PetMood (Soneca)',
-        body: `${ev.titulo} (${animaisNomes}) • ${snoozeHorario}`,
+        body: `${ev.titulo} (${animaisNomes}) • ${snoozeHorario} (padrão ${originalHorario})`,
         sound: alarmSound,
         priority: 'max',
         color: '#D96B08',
@@ -965,6 +1030,8 @@ export async function scheduleExpoSnoozeAlarm(
         ...(Platform.OS === 'ios' ? { interruptionLevel: 'timeSensitive' } : {}),
         data: buildAlarmContentData(ev, animaisNomes, '0m', true, {
           horario: snoozeHorario,
+          originalHorario,
+          isSnooze: true,
           snoozeId,
           snoozeTargetMs: triggerAtMs,
           source: 'scheduled',
@@ -1066,14 +1133,20 @@ export function subscribeExpoNotificationListeners(handlers: {
   ): AlarmNotificationPayload | null => {
     if (!rawData || !rawData.isAlarm) return null;
     const snoozeTargetRaw = Number(rawData.snoozeTargetMs || 0);
+    const horario = String(rawData.horario || '09:00');
+    const originalHorario = rawData.originalHorario
+      ? String(rawData.originalHorario)
+      : horario;
     return {
       id_evento: String(rawData.id_evento || ''),
       titulo: String(rawData.titulo || 'Alarme PetMood'),
-      horario: String(rawData.horario || '09:00'),
+      horario,
+      originalHorario,
       animaisNomes: String(rawData.animaisNomes || 'Pet'),
       frequencia: rawData.frequencia ? String(rawData.frequencia) : '',
       data: rawData.data ? String(rawData.data) : '',
       isAlarm: true,
+      isSnooze: Boolean(rawData.isSnooze || rawData.snoozeId),
       ringKey: rawData.ringKey ? String(rawData.ringKey) : undefined,
       snoozeId: rawData.snoozeId ? String(rawData.snoozeId) : undefined,
       snoozeTargetMs:
@@ -1125,15 +1198,21 @@ export async function getInitialExpoAlarmResponse(): Promise<{
     const rawData = response?.notification?.request?.content?.data;
     if (!rawData || !rawData.isAlarm) return null;
     const snoozeTargetRaw = Number(rawData.snoozeTargetMs || 0);
+    const horario = String(rawData.horario || '09:00');
+    const originalHorario = rawData.originalHorario
+      ? String(rawData.originalHorario)
+      : horario;
     return {
       payload: {
         id_evento: String(rawData.id_evento || ''),
         titulo: String(rawData.titulo || 'Alarme PetMood'),
-        horario: String(rawData.horario || '09:00'),
+        horario,
+        originalHorario,
         animaisNomes: String(rawData.animaisNomes || 'Pet'),
         frequencia: rawData.frequencia ? String(rawData.frequencia) : '',
         data: rawData.data ? String(rawData.data) : '',
         isAlarm: true,
+        isSnooze: Boolean(rawData.isSnooze || rawData.snoozeId),
         ringKey: rawData.ringKey ? String(rawData.ringKey) : undefined,
         snoozeId: rawData.snoozeId ? String(rawData.snoozeId) : undefined,
         snoozeTargetMs:

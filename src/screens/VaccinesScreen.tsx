@@ -5,9 +5,9 @@ import type { Vacina } from '../types';
 import { PhotoSourceModal } from '../components/PhotoSourceModal';
 import { CustomScrollArea, type CustomScrollAreaHandle } from '../components/CustomScrollbar';
 import { KeyboardAwareModal } from '../components/KeyboardAwareModal';
+import { DatePickerField } from '../components/DatePickerField';
 import {
   formatDateDisplay,
-  formatDateInputDDMMYYYY,
   toDisplayDate,
   toISODate,
   validateDateInput,
@@ -77,12 +77,35 @@ export const VaccinesScreen: React.FC = () => {
   const [saving, setSaving] = useState(false);
 
   const [photoModalOpen, setPhotoModalOpen] = useState(false);
+  const [animalPickerModalVisible, setAnimalPickerModalVisible] = useState(false);
 
-  const vacAnimalRef = useRef<HTMLSelectElement | null>(null);
+  const vacAnimalRef = useRef<HTMLButtonElement | null>(null);
   const vacNomeRef = useRef<HTMLInputElement | null>(null);
   const vacDataRef = useRef<HTMLInputElement | null>(null);
   const vacFotoButtonRef = useRef<HTMLButtonElement | null>(null);
   const formScrollRef = useRef<CustomScrollAreaHandle | null>(null);
+
+  const selectedFormAnimal = useMemo(
+    () => animais.find((a) => a.id_animal === vacAnimalId) ?? null,
+    [animais, vacAnimalId]
+  );
+
+  useEffect(() => {
+    if (!formModalVisible) {
+      setAnimalPickerModalVisible(false);
+    }
+  }, [formModalVisible]);
+
+  useEffect(() => {
+    if (!animalPickerModalVisible) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setAnimalPickerModalVisible(false);
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [animalPickerModalVisible]);
 
   const uniqueSpecies = useMemo(
     () => Array.from(new Set(animais.map((a) => a.especie).filter(Boolean))),
@@ -188,6 +211,7 @@ export const VaccinesScreen: React.FC = () => {
         });
       }
       setSaveConfirmVisible(false);
+      setAnimalPickerModalVisible(false);
       setFormModalVisible(false);
     } catch (error) {
       setFormError(error instanceof ApiError ? error.message : 'Erro ao salvar vacina.');
@@ -219,7 +243,7 @@ export const VaccinesScreen: React.FC = () => {
         foto: fotoErr,
       });
       if (dataErr && !animalErr && !nomeErr && !fotoErr) {
-        setFormError(dataCheck.error || 'Informe uma data válida no formato dd-mm-aaaa.');
+        setFormError(dataCheck.error || 'Informe uma data válida no formato dd/mm/aaaa.');
       } else {
         setFormError(
           dataErr && vacData.trim() && dataCheck.error
@@ -552,28 +576,58 @@ export const VaccinesScreen: React.FC = () => {
 
             <div className="flex flex-col gap-1">
               <label className="text-[12.5px] font-semibold text-[#8A4505]">Animal *</label>
-              <select
+              <button
                 ref={vacAnimalRef}
-                value={vacAnimalId}
-                onChange={(e) => {
-                  setVacAnimalId(e.target.value);
-                  if (fieldErrors.animal) setFieldErrors((p) => ({ ...p, animal: false }));
-                  setFormError(null);
-                }}
+                type="button"
+                disabled={saving}
+                aria-haspopup="dialog"
+                aria-expanded={animalPickerModalVisible}
                 aria-invalid={Boolean(fieldErrors.animal)}
-                className={`h-10 bg-[#FFFDFB] rounded-lg px-3 text-[14px] text-[#6E3906] focus:outline-none ${
+                data-testid="vaccine-animal-picker-trigger"
+                onClick={() => setAnimalPickerModalVisible(true)}
+                className={`h-11 w-full bg-[#FFFDFB] rounded-lg px-3 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer disabled:opacity-60 focus:outline-none ${
                   fieldErrors.animal
                     ? 'border-[2.5px] border-[#E63946] focus:border-[#E63946]'
-                    : 'border-[1.5px] border-[#EBD7C3] focus:border-[#D96B08]'
+                    : 'border-[1.5px] border-[#EBD7C3] hover:border-[#D96B08] focus:border-[#D96B08]'
                 }`}
               >
-                <option value="">Selecione...</option>
-                {animais.map((pet) => (
-                  <option key={pet.id_animal} value={pet.id_animal}>
-                    {pet.nome} ({pet.especie})
-                  </option>
-                ))}
-              </select>
+                <span className="flex items-center gap-2.5 min-w-0 flex-1">
+                  {selectedFormAnimal ? (
+                    <>
+                      {selectedFormAnimal.foto ? (
+                        <img
+                          src={selectedFormAnimal.foto}
+                          alt=""
+                          className="w-6 h-6 rounded-full object-cover border border-[#D96B08] shrink-0"
+                        />
+                      ) : (
+                        <span className="w-6 h-6 rounded-full bg-[#FFF3E6] border border-[#D96B08] text-[#D96B08] text-[11px] font-bold flex items-center justify-center shrink-0">
+                          {selectedFormAnimal.nome.charAt(0).toUpperCase()}
+                        </span>
+                      )}
+                      <span className="text-[14px] font-semibold text-[#6E3906] truncate">
+                        {selectedFormAnimal.nome} ({selectedFormAnimal.especie})
+                      </span>
+                    </>
+                  ) : (
+                    <span className="text-[14px] text-[#9E8A78]">Selecione o animal...</span>
+                  )}
+                </span>
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke={fieldErrors.animal ? '#E63946' : '#B8651B'}
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                  className="shrink-0"
+                >
+                  <polyline points="6 9 12 15 18 9" />
+                </svg>
+              </button>
             </div>
 
             <div className="flex flex-col gap-1">
@@ -599,24 +653,20 @@ export const VaccinesScreen: React.FC = () => {
 
             <div className="flex flex-col gap-1">
               <label className="text-[12.5px] font-semibold text-[#8A4505]">Data da aplicação *</label>
-              <input
+              <DatePickerField
                 ref={vacDataRef}
-                type="text"
-                inputMode="numeric"
-                maxLength={10}
-                placeholder="dd-mm-aaaa"
                 value={vacData}
-                onChange={(e) => {
-                  setVacData(formatDateInputDDMMYYYY(e.target.value));
+                onChange={(val) => {
+                  setVacData(val);
                   if (fieldErrors.data) setFieldErrors((p) => ({ ...p, data: false }));
                   setFormError(null);
                 }}
-                aria-invalid={Boolean(fieldErrors.data)}
-                className={`h-10 bg-[#FFFDFB] rounded-lg px-3 text-[14px] text-[#6E3906] focus:outline-none ${
-                  fieldErrors.data
-                    ? 'border-[2.5px] border-[#E63946] focus:border-[#E63946]'
-                    : 'border-[1.5px] border-[#EBD7C3] focus:border-[#D96B08]'
-                }`}
+                disabled={saving}
+                hasError={Boolean(fieldErrors.data)}
+                allowFuture={false}
+                theme="orange"
+                size="sm"
+                aria-label="Data da aplicação"
               />
             </div>
 
@@ -680,7 +730,10 @@ export const VaccinesScreen: React.FC = () => {
             <div className="shrink-0 grid grid-cols-2 gap-2.5 pt-2 border-t border-[#F0DFCE]">
               <button
                 type="button"
-                onClick={() => setFormModalVisible(false)}
+                onClick={() => {
+                  setAnimalPickerModalVisible(false);
+                  setFormModalVisible(false);
+                }}
                 className="h-10 rounded-full border border-[#EBD7C3] text-[#8A4505] text-[13px] font-bold"
               >
                 Cancelar
@@ -695,6 +748,101 @@ export const VaccinesScreen: React.FC = () => {
             </div>
           </form>
         </KeyboardAwareModal>
+      )}
+
+      {/* Modal Selecionar Animal da Vacina */}
+      {animalPickerModalVisible && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Selecionar Animal"
+          data-testid="vaccine-animal-picker-modal"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setAnimalPickerModalVisible(false);
+          }}
+          className="fixed inset-0 z-[65] bg-[#281402]/55 flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-[340px] max-h-[80vh] bg-white rounded-[20px] border border-[#F0DFCE] p-5 flex flex-col gap-3 shadow-[0_14px_34px_rgba(40,20,2,0.22)]">
+            <div className="shrink-0 flex justify-between items-center pb-2 border-b border-[#F0DFCE]">
+              <h3 className="text-[17px] font-bold text-[#8A4505]">Selecionar Animal</h3>
+              <button
+                type="button"
+                aria-label="Fechar seleção de animal"
+                onClick={() => setAnimalPickerModalVisible(false)}
+                className="text-2xl text-[#B8651B] leading-none cursor-pointer"
+              >
+                ×
+              </button>
+            </div>
+
+            <CustomScrollArea
+              outerClassName="flex-1 min-h-0 flex flex-col"
+              className="flex-1 min-h-0 flex flex-col gap-2"
+            >
+              {animais.map((pet) => {
+                const selected = vacAnimalId === pet.id_animal;
+                return (
+                  <button
+                    key={pet.id_animal}
+                    type="button"
+                    onClick={() => {
+                      setVacAnimalId(pet.id_animal);
+                      if (fieldErrors.animal) setFieldErrors((p) => ({ ...p, animal: false }));
+                      setFormError(null);
+                      setAnimalPickerModalVisible(false);
+                    }}
+                    className={`w-full px-3 py-2.5 rounded-2xl border-[1.5px] flex items-center gap-3 text-left transition-colors cursor-pointer ${
+                      selected
+                        ? 'bg-[#FFF3E6] border-[#D96B08]'
+                        : 'bg-[#FFFDFB] border-[#EBD7C3] hover:border-[#D96B08]'
+                    }`}
+                  >
+                    {pet.foto ? (
+                      <img
+                        src={pet.foto}
+                        alt=""
+                        className="w-10 h-10 rounded-full object-cover border-2 border-[#D96B08] shrink-0"
+                      />
+                    ) : (
+                      <span className="w-10 h-10 rounded-full bg-[#FFF3E6] border-2 border-[#D96B08] text-[#D96B08] text-[15px] font-bold flex items-center justify-center shrink-0">
+                        {pet.nome.charAt(0).toUpperCase()}
+                      </span>
+                    )}
+                    <div className="flex-1 min-w-0">
+                      <p
+                        className={`text-[14.5px] font-bold truncate ${
+                          selected ? 'text-[#D96B08]' : 'text-[#6E3906]'
+                        }`}
+                      >
+                        {pet.nome}
+                      </p>
+                      <p className="text-[12px] font-medium text-[#B8651B] truncate">
+                        {pet.especie}
+                        {pet.raca ? ` • ${pet.raca}` : ''}
+                      </p>
+                    </div>
+                    {selected && (
+                      <span
+                        aria-hidden="true"
+                        className="w-6 h-6 rounded-full bg-[#D96B08] text-white text-[13px] font-bold flex items-center justify-center shrink-0"
+                      >
+                        ✓
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </CustomScrollArea>
+
+            <button
+              type="button"
+              onClick={() => setAnimalPickerModalVisible(false)}
+              className="shrink-0 h-10 rounded-full border border-[#EBD7C3] text-[#8A4505] text-[13px] font-bold cursor-pointer"
+            >
+              Cancelar
+            </button>
+          </div>
+        </div>
       )}
 
       {/* Modal Detalhes da Vacina */}

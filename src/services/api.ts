@@ -42,6 +42,30 @@ export class ApiError extends Error {
 }
 
 let unauthorizedHandler: (() => void) | null = null;
+let pendingRequestCount = 0;
+const pendingListeners = new Set<(count: number) => void>();
+
+function notifyPendingListeners(): void {
+  pendingListeners.forEach((listener) => {
+    try {
+      listener(pendingRequestCount);
+    } catch {
+      // Ignore subscriber errors
+    }
+  });
+}
+
+export function getPendingRequestCount(): number {
+  return pendingRequestCount;
+}
+
+export function subscribePendingRequests(listener: (count: number) => void): () => void {
+  pendingListeners.add(listener);
+  listener(pendingRequestCount);
+  return () => {
+    pendingListeners.delete(listener);
+  };
+}
 
 export function setUnauthorizedHandler(handler: (() => void) | null): void {
   unauthorizedHandler = handler;
@@ -74,49 +98,62 @@ async function handleUnauthorized(): Promise<void> {
 
 async function request<T>(
   route: string,
-  options: { body?: Record<string, any>; isProtected?: boolean } = {}
+  options: { body?: Record<string, any>; isProtected?: boolean; silent?: boolean } = {}
 ): Promise<T> {
-  const { body = {}, isProtected = true } = options;
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const { body = {}, isProtected = true, silent = false } = options;
 
-  if (isProtected) {
-    const token = await getStoredAccessToken();
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
+  if (!silent) {
+    pendingRequestCount += 1;
+    notifyPendingListeners();
+  }
+
+  try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+
+    if (isProtected) {
+      const token = await getStoredAccessToken();
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+    }
+
+    let response: Response;
+    try {
+      // Cloud Run server (same origin on the web, absolute URL in the APK), which forwards to AWS.
+      response = await fetch(apiUrl(`/api/${route.replace(/^\/+/, '')}`), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(rewriteFileUrls(body, 'out')),
+        cache: 'no-store',
+      });
+    } catch {
+      throw new ApiError(0, 'Sem conexão com o servidor. Verifique sua internet e tente novamente.');
+    }
+
+    let data: any = null;
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+
+    if (!response.ok) {
+      if (isProtected && response.status === 401) {
+        await handleUnauthorized();
+      }
+      const message =
+        (data && typeof data.message === 'string' && data.message) ||
+        'Erro ao processar a requisição. Tente novamente.';
+      throw new ApiError(response.status, message);
+    }
+
+    return rewriteFileUrls(data, 'in') as T;
+  } finally {
+    if (!silent) {
+      pendingRequestCount = Math.max(0, pendingRequestCount - 1);
+      notifyPendingListeners();
     }
   }
-
-  let response: Response;
-  try {
-    // Cloud Run server (same origin on the web, absolute URL in the APK), which forwards to AWS.
-    response = await fetch(apiUrl(`/api/${route.replace(/^\/+/, '')}`), {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(rewriteFileUrls(body, 'out')),
-      cache: 'no-store',
-    });
-  } catch {
-    throw new ApiError(0, 'Sem conexão com o servidor. Verifique sua internet e tente novamente.');
-  }
-
-  let data: any = null;
-  try {
-    data = await response.json();
-  } catch {
-    data = null;
-  }
-
-  if (!response.ok) {
-    if (isProtected && response.status === 401) {
-      await handleUnauthorized();
-    }
-    const message =
-      (data && typeof data.message === 'string' && data.message) ||
-      'Erro ao processar a requisição. Tente novamente.';
-    throw new ApiError(response.status, message);
-  }
-
-  return rewriteFileUrls(data, 'in') as T;
 }
 
 export async function login(payload: LoginPayload): Promise<AuthResponse> {
@@ -209,5 +246,6 @@ export async function dispatchEventNotifications(
   return request<DispatchEventNotificationsResponse>('/dispatchEventNotifications', {
     body: payload,
     isProtected: true,
+    silent: true,
   });
 }

@@ -122,7 +122,7 @@ export const BottomNavbar: React.FC<BottomNavbarProps> = ({
             <TouchableOpacity
               key={tab.key}
               activeOpacity={0.85}
-              onPress={() => onSelectTab(tab.key)}
+              onPress={() => onSelectTab(isActive ? 'Home' : tab.key)}
               style={[styles.navItem, isActive && styles.navItemActive]}
               accessibilityRole="tab"
               accessibilityLabel={tab.label}

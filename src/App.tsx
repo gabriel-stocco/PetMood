@@ -5,8 +5,10 @@
 import React, { useEffect, useState } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
 import { PageCustomScrollbar } from './components/CustomScrollbar';
+import { AppSplashScreen, ServerLoadingModal } from './components/LoadingOverlay';
 import { PhotoViewerModal } from './components/PhotoViewerModal';
 import { SwipeableNotificationBanner } from './components/SwipeableNotificationBanner';
+import { getPendingRequestCount, subscribePendingRequests } from './services/api';
 import {
   getAlarmSoundProfileLabel,
   unlockWebAlarmAudio,
@@ -41,9 +43,6 @@ const MainLayout: React.FC = () => {
     setActiveTab,
     activeBanner,
     dismissBanner,
-    activeRingingAlarm,
-    dismissRingingAlarm,
-    snoozeRingingAlarm,
   } = useApp();
   const isHomeActive = activeTab === 'Home';
   const isProfileActive = activeTab === 'Configuracoes';
@@ -83,8 +82,8 @@ const MainLayout: React.FC = () => {
         <div className="max-w-[480px] h-[68px] mx-auto px-5 flex items-center justify-between gap-2">
           <button
             type="button"
-            onClick={() => setActiveTab('Configuracoes')}
-            aria-label="Configurações do usuário"
+            onClick={() => setActiveTab(isProfileActive ? 'Home' : 'Configuracoes')}
+            aria-label={isProfileActive ? 'Voltar para Início' : 'Configurações do usuário'}
             className={`flex items-center gap-3 p-1 rounded-full text-left transition-colors min-w-0 flex-1 cursor-pointer ${
               isProfileActive ? 'bg-[#FFF8F1]' : 'hover:bg-[#FFF8F1]'
             }`}
@@ -163,61 +162,6 @@ const MainLayout: React.FC = () => {
         />
       )}
 
-      {/* Modal de Alarme Tocando (na hora configurada) */}
-      {activeRingingAlarm && (
-        <div
-          role="alertdialog"
-          aria-modal="true"
-          data-testid="active-alarm-modal"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) dismissRingingAlarm();
-          }}
-          className="fixed inset-0 z-[80] bg-[#281402]/60 flex items-center justify-center p-4"
-        >
-          <div className="w-full max-w-[340px] bg-[#FFFDFB] border-2 border-[#D96B08] rounded-[24px] p-6 shadow-[0_14px_36px_rgba(138,69,5,0.3)] flex flex-col items-center text-center gap-3">
-            <div className="w-14 h-14 rounded-full bg-[#FFF3E6] border-2 border-[#D96B08] text-[#D96B08] flex items-center justify-center animate-bounce">
-              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                <circle cx="12" cy="13" r="8" />
-                <path d="M12 9v4l2.5 2.5" />
-                <path d="M5 3 2 6" />
-                <path d="m22 6-3-3" />
-              </svg>
-            </div>
-            <div>
-              <p className="text-[12px] font-bold uppercase tracking-wide text-[#D96B08]">
-                Alarme Tocando • {activeRingingAlarm.horario}
-              </p>
-              <h3 className="text-[19px] font-bold text-[#8A4505] mt-0.5">
-                {activeRingingAlarm.ev.titulo}
-              </h3>
-              <p className="text-[13px] font-medium text-[#6E3906] mt-1">
-                Pet(s): {activeRingingAlarm.animaisNomes}
-                {activeRingingAlarm.ev.frequencia
-                  ? ` • ${activeRingingAlarm.ev.frequencia}`
-                  : ''}{' '}
-                • {getAlarmSoundProfileLabel()}
-              </p>
-            </div>
-            <div className="w-full grid grid-cols-2 gap-2.5 pt-2">
-              <button
-                type="button"
-                onClick={() => snoozeRingingAlarm(5)}
-                className="h-11 rounded-full border-[1.5px] border-[#EBD7C3] bg-white text-[#8A4505] text-[13px] font-bold"
-              >
-                Soneca (+5 min)
-              </button>
-              <button
-                type="button"
-                onClick={dismissRingingAlarm}
-                className="h-11 rounded-full bg-[#D96B08] text-white text-[13px] font-bold"
-              >
-                Desligar Alarme
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Main Viewport */}
       <main className="flex-1 w-full">{renderScreen()}</main>
 
@@ -284,7 +228,7 @@ const MainLayout: React.FC = () => {
               <button
                 key={tab.key}
                 type="button"
-                onClick={() => setActiveTab(tab.key)}
+                onClick={() => setActiveTab(isActive ? 'Home' : tab.key)}
                 aria-label={tab.label}
                 aria-current={isActive ? 'page' : undefined}
                 className={`relative flex items-center justify-center transition-colors ${
@@ -306,23 +250,95 @@ const MainLayout: React.FC = () => {
   );
 };
 
+const RingingAlarmOverlay: React.FC = () => {
+  const { activeRingingAlarm, dismissRingingAlarm, snoozeRingingAlarm } = useApp();
+  if (!activeRingingAlarm) return null;
+
+  return (
+    <div
+      role="alertdialog"
+      aria-modal="true"
+      data-testid="active-alarm-modal"
+      className="fixed inset-0 z-[95] bg-[#281402]/75 backdrop-blur-[2px] flex items-center justify-center p-4"
+    >
+      <div className="w-full max-w-[340px] bg-[#FFFDFB] border-2 border-[#D96B08] rounded-[24px] p-6 shadow-[0_14px_36px_rgba(138,69,5,0.35)] flex flex-col items-center text-center gap-3.5">
+        <div className="w-16 h-16 rounded-full bg-[#FFF3E6] border-2 border-[#D96B08] text-[#D96B08] flex items-center justify-center animate-bounce">
+          <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+            <circle cx="12" cy="13" r="8" />
+            <path d="M12 9v4l2.5 2.5" />
+            <path d="M5 3 2 6" />
+            <path d="m22 6-3-3" />
+          </svg>
+        </div>
+        <div>
+          <p className="text-[12px] font-bold uppercase tracking-wide text-[#D96B08]">
+            {activeRingingAlarm.isSnooze ? 'Soneca Tocando' : 'Alarme Tocando'} •{' '}
+            {activeRingingAlarm.horario}
+          </p>
+          {activeRingingAlarm.isSnooze &&
+            activeRingingAlarm.originalHorario &&
+            activeRingingAlarm.originalHorario !== activeRingingAlarm.horario && (
+              <p className="text-[11.5px] font-semibold text-[#B8651B] mt-0.5">
+                Horário padrão: {activeRingingAlarm.originalHorario}
+              </p>
+            )}
+          <h3 className="text-[20px] font-bold text-[#8A4505] mt-1">
+            {activeRingingAlarm.ev.titulo}
+          </h3>
+          <p className="text-[13.5px] font-medium text-[#6E3906] mt-1">
+            Pet(s): {activeRingingAlarm.animaisNomes}
+            {activeRingingAlarm.ev.frequencia
+              ? ` • ${activeRingingAlarm.ev.frequencia}`
+              : ''}{' '}
+            •{' '}
+            {activeRingingAlarm.source === 'native'
+              ? 'Toque do alarme do aparelho'
+              : getAlarmSoundProfileLabel()}
+          </p>
+        </div>
+        <div className="w-full grid grid-cols-2 gap-2.5 pt-2">
+          <button
+            type="button"
+            onClick={() => snoozeRingingAlarm(5)}
+            className="h-12 rounded-full border-[1.5px] border-[#EBD7C3] bg-white text-[#8A4505] text-[13.5px] font-bold cursor-pointer active:scale-95 transition-transform"
+          >
+            Soneca (+5 min)
+          </button>
+          <button
+            type="button"
+            onClick={dismissRingingAlarm}
+            className="h-12 rounded-full bg-[#D96B08] text-white text-[13.5px] font-bold cursor-pointer active:scale-95 transition-transform shadow-[0_6px_14px_rgba(217,107,8,0.28)]"
+          >
+            Desligar Alarme
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 const RootRouter: React.FC = () => {
   const { isInitializing, isAuthenticated, activePhotoViewer, closePhotoViewer } = useApp();
+  const [pendingRequests, setPendingRequests] = useState<number>(() => getPendingRequestCount());
+
+  useEffect(() => {
+    return subscribePendingRequests(setPendingRequests);
+  }, []);
 
   if (isInitializing) {
     return (
-      <div
-        className="min-h-screen flex flex-col items-center justify-center gap-3 text-[#8A4505] font-semibold"
-        style={{ background: 'linear-gradient(180deg, #FDF8F2 0%, #F7EDE4 100%)' }}
-      >
-        Carregando PetMood...
-      </div>
+      <>
+        <AppSplashScreen />
+        <RingingAlarmOverlay />
+      </>
     );
   }
 
   return (
     <>
       {isAuthenticated ? <MainLayout /> : <AuthFlow />}
+      <ServerLoadingModal visible={pendingRequests > 0} />
+      <RingingAlarmOverlay />
       <PhotoViewerModal photo={activePhotoViewer} onClose={closePhotoViewer} />
     </>
   );

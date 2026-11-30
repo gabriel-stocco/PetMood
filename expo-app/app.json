@@ -40,6 +40,7 @@
       [
         "expo-notifications",
         {
+          "icon": "./assets/notification-icon.png",
           "color": "#D96B08",
           "sounds": [
             "./assets/sounds/alarm.wav"

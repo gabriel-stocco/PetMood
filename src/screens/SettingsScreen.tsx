@@ -12,8 +12,9 @@ import {
   INVALID_CELLPHONE_MESSAGE,
   isValidCellPhone,
 } from '../utils/phone';
+import { DatePickerField } from '../components/DatePickerField';
+import { SelectModalField } from '../components/SelectModalField';
 import {
-  formatDateInputDDMMYYYY,
   toDisplayDate,
   validateDateInput,
 } from '../utils/date';
@@ -331,50 +332,39 @@ export const SettingsScreen: React.FC = () => {
         <div className="grid grid-cols-2 gap-2">
           <div className="flex flex-col gap-1">
             <label className="text-[12.5px] font-semibold text-[#8A4505]">Nascimento</label>
-            <input
+            <DatePickerField
               ref={dataNascimentoRef}
-              type="text"
-              inputMode="numeric"
-              maxLength={10}
-              placeholder="dd-mm-aaaa"
               value={dataNascimento}
               disabled={!isEditing || saving}
-              onChange={(e) => {
-                setDataNascimento(formatDateInputDDMMYYYY(e.target.value));
+              onChange={(val) => {
+                setDataNascimento(val);
                 if (fieldErrors.data_nascimento) {
                   setFieldErrors((p) => ({ ...p, data_nascimento: false }));
                 }
                 setErrorMessage(null);
               }}
-              aria-invalid={Boolean(fieldErrors.data_nascimento)}
-              className={`h-10 rounded-lg px-2.5 text-[13px] focus:outline-none ${
-                !isEditing
-                  ? 'bg-[#F9F2EA] border-[1.5px] border-[#EFE0D1] text-[#6E3906]/85 cursor-not-allowed'
-                  : fieldErrors.data_nascimento
-                    ? 'bg-[#FFFDFB] border-[2.5px] border-[#E63946] focus:border-[#E63946] text-[#6E3906]'
-                    : 'bg-[#FFFDFB] border-[1.5px] border-[#EBD7C3] focus:border-[#D96B08] text-[#6E3906]'
-              }`}
+              hasError={Boolean(fieldErrors.data_nascimento)}
+              allowFuture={false}
+              theme="orange"
+              size="sm"
+              aria-label="Nascimento"
             />
           </div>
           <div className="flex flex-col gap-1">
             <label className="text-[12.5px] font-semibold text-[#8A4505]">Gênero</label>
-            <select
+            <SelectModalField
               value={genero}
+              options={GENERO_OPTIONS}
+              modalTitle="Selecionar Gênero"
+              placeholder="Selecione..."
               disabled={!isEditing || saving}
-              onChange={(e) => setGenero(e.target.value)}
-              className={`h-10 rounded-lg px-2.5 text-[13px] ${
-                !isEditing
-                  ? 'bg-[#F9F2EA] border-[1.5px] border-[#EFE0D1] text-[#6E3906]/85 cursor-not-allowed'
-                  : 'bg-[#FFFDFB] border-[1.5px] border-[#EBD7C3] text-[#6E3906]'
-              }`}
-            >
-              <option value="">Selecione...</option>
-              {GENERO_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+              allowClear
+              clearLabel="Não informar"
+              theme="orange"
+              size="sm"
+              aria-label="Gênero"
+              onChange={(val) => setGenero(val)}
+            />
           </div>
         </div>
       </div>
@@ -512,7 +502,7 @@ export const SettingsScreen: React.FC = () => {
               } else {
                 setErrorMessage(
                   birthCheck.error ||
-                    'Informe uma data de nascimento válida no formato dd-mm-aaaa.'
+                    'Informe uma data de nascimento válida no formato dd/mm/aaaa.'
                 );
               }
               setTimeout(() => {

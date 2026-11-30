@@ -2,12 +2,22 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { ApiError } from '../services/api';
 import {
+  formatTimeHHMM,
   getAcceptedChannels,
   getBrowserNotificationPermission,
   getDisabledSelectedChannels,
   requestBrowserNotificationPermission,
   type BrowserNotificationPermissionState,
 } from '../services/eventNotifications';
+import {
+  PERMISSION_EVENT,
+  getExactAlarmPermission,
+  getFullScreenIntentPermission,
+  requestExactAlarmPermission,
+  requestFullScreenIntentPermission,
+  type NativePermissionState,
+} from '../services/nativeNotifications';
+import { IS_NATIVE } from '../services/platform';
 import type {
   Evento,
   EventoAnimalRef,
@@ -21,9 +31,10 @@ import {
   INVALID_CELLPHONE_MESSAGE,
   isValidCellPhone,
 } from '../utils/phone';
+import { DatePickerField } from '../components/DatePickerField';
+import { SelectModalField } from '../components/SelectModalField';
 import {
   formatDateDisplay,
-  formatDateInputDDMMYYYY,
   getTodayDisplay,
   getTodayISO,
   toDisplayDate,
@@ -79,6 +90,7 @@ export const EventsScreen: React.FC = () => {
     usuario,
     animais,
     eventos,
+    snoozedAlarms,
     addEvent,
     editEvent,
     removeEvent,
@@ -102,6 +114,26 @@ export const EventsScreen: React.FC = () => {
   const [browserPerm, setBrowserPerm] = useState<BrowserNotificationPermissionState>(() =>
     getBrowserNotificationPermission()
   );
+  const [exactAlarmPerm, setExactAlarmPerm] = useState<NativePermissionState>(() =>
+    getExactAlarmPermission()
+  );
+  const [fullScreenPerm, setFullScreenPerm] = useState<NativePermissionState>(() =>
+    getFullScreenIntentPermission()
+  );
+
+  useEffect(() => {
+    const syncPerm = () => {
+      setBrowserPerm(getBrowserNotificationPermission());
+      setExactAlarmPerm(getExactAlarmPermission());
+      setFullScreenPerm(getFullScreenIntentPermission());
+    };
+    window.addEventListener(PERMISSION_EVENT, syncPerm);
+    window.addEventListener('focus', syncPerm);
+    return () => {
+      window.removeEventListener(PERMISSION_EVENT, syncPerm);
+      window.removeEventListener('focus', syncPerm);
+    };
+  }, []);
 
   const [accountActivationModal, setAccountActivationModal] = useState<{
     channel: 'app' | 'whatsapp';
@@ -113,6 +145,7 @@ export const EventsScreen: React.FC = () => {
   const [pendingNotifType, setPendingNotifType] = useState<'whatsapp' | null>(null);
   const [timeAlertVisible, setTimeAlertVisible] = useState(false);
   const [saveConfirmVisible, setSaveConfirmVisible] = useState(false);
+  const [deleteConfirmVisible, setDeleteConfirmVisible] = useState(false);
   const [noticeModal, setNoticeModal] = useState<{ title: string; message: string } | null>(null);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedEventIds, setSelectedEventIds] = useState<string[]>([]);
@@ -144,7 +177,7 @@ export const EventsScreen: React.FC = () => {
   }>({});
 
   const tituloRef = useRef<HTMLInputElement | null>(null);
-  const tipoRef = useRef<HTMLSelectElement | null>(null);
+  const tipoRef = useRef<HTMLButtonElement | null>(null);
   const firstAnimalBtnRef = useRef<HTMLButtonElement | null>(null);
   const diaRef = useRef<HTMLInputElement | null>(null);
   const horarioRef = useRef<HTMLInputElement | null>(null);
@@ -446,6 +479,9 @@ export const EventsScreen: React.FC = () => {
 
     setSaving(true);
     try {
+      if (isAlarm && evLigado && getBrowserNotificationPermission() === 'default') {
+        void requestBrowserNotificationPermission().then(setBrowserPerm);
+      }
       if (evId) await editEvent({ ...payload, id_evento: evId });
       else await addEvent(payload);
       setFormModalVisible(false);
@@ -483,7 +519,7 @@ export const EventsScreen: React.FC = () => {
         horario: horarioErr,
       });
       if (diaErr && !tituloErr && !tipoErr && !animaisErr && !horarioErr) {
-        setFormError(diaCheck.error || 'Informe uma data válida no formato dd-mm-aaaa.');
+        setFormError(diaCheck.error || 'Informe uma data válida no formato dd/mm/aaaa.');
       } else if (horarioErr && !tituloErr && !tipoErr && !animaisErr && !diaErr) {
         setFormError('O campo Horário é obrigatório para salvar o alarme.');
       } else if (horarioErr) {
@@ -602,10 +638,10 @@ export const EventsScreen: React.FC = () => {
       </div>
 
       {/* Permissão da Barra de Notificações do Dispositivo */}
-      {browserPerm === 'default' && usuario?.notificacao_app && (
+      {browserPerm === 'default' && (usuario?.notificacao_app || activeAlarmsCount > 0) && (
         <div className="bg-[#FFF8F1] border border-[#F0DFCE] rounded-xl p-3 flex items-center justify-between gap-2.5">
           <p className="text-[12px] text-[#8A4505] leading-snug">
-            Ative a barra de notificações do dispositivo para alertas de 2d, 1d, 1h e na hora do evento.
+            Ative as notificações do dispositivo para receber alarmes e lembretes mesmo com o aplicativo fechado.
           </p>
           <button
             type="button"
@@ -616,13 +652,52 @@ export const EventsScreen: React.FC = () => {
           </button>
         </div>
       )}
-      {browserPerm === 'denied' && usuario?.notificacao_app && (
+      {browserPerm === 'denied' && (usuario?.notificacao_app || activeAlarmsCount > 0) && (
         <div className="bg-[#FFF8F1] border border-[#F0DFCE] rounded-xl p-3">
           <p className="text-[12px] text-[#8A4505] leading-snug">
-            Notificações na barra do dispositivo estão bloqueadas neste navegador. Libere nas permissões do site para receber alertas fora da tela do app.
+            {IS_NATIVE
+              ? 'As notificações estão bloqueadas no Android. Libere nas configurações do aplicativo para receber alarmes e lembretes com o app fechado.'
+              : 'Notificações na barra do dispositivo estão bloqueadas neste navegador. Libere nas permissões do site para receber alertas fora da tela do app.'}
           </p>
         </div>
       )}
+      {IS_NATIVE &&
+        browserPerm === 'granted' &&
+        exactAlarmPerm !== 'granted' &&
+        activeAlarmsCount > 0 && (
+          <div className="bg-[#FFF8F1] border border-[#F0DFCE] rounded-xl p-3 flex items-center justify-between gap-2.5">
+            <p className="text-[12px] text-[#8A4505] leading-snug">
+              Permita &quot;Alarmes e lembretes&quot; no Android para que seus alarmes toquem no horário exato com o app fechado.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                void requestExactAlarmPermission().then(setExactAlarmPerm);
+              }}
+              className="shrink-0 px-3 py-1.5 rounded-lg bg-[#D96B08] text-white text-[11.5px] font-bold"
+            >
+              Configurar
+            </button>
+          </div>
+        )}
+      {IS_NATIVE &&
+        fullScreenPerm !== 'granted' &&
+        activeAlarmsCount > 0 && (
+          <div className="bg-[#FFF8F1] border border-[#F0DFCE] rounded-xl p-3 flex items-center justify-between gap-2.5">
+            <p className="text-[12px] text-[#8A4505] leading-snug">
+              Ative &quot;Notificações em tela cheia&quot; no Android para o alarme acender a tela e abrir o app automaticamente mesmo bloqueado.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                void requestFullScreenIntentPermission().then(setFullScreenPerm);
+              }}
+              className="shrink-0 px-3 py-1.5 rounded-lg bg-[#D96B08] text-white text-[11.5px] font-bold"
+            >
+              Ativar
+            </button>
+          </div>
+        )}
 
       {/* Controles do Topo */}
       <div className="flex items-center justify-between gap-2">
@@ -744,6 +819,11 @@ export const EventsScreen: React.FC = () => {
               const accepted = getAcceptedChannels(ev, usuario);
               const disabledSelected = getDisabledSelectedChannels(ev, usuario);
               const isSelected = selectedEventIds.includes(ev.id_evento);
+              const snoozeUntilMs =
+                ev.tipo_evento === 'Alarme' && ev.alarme_ligado
+                  ? snoozedAlarms[ev.id_evento]
+                  : undefined;
+              const snoozeHorario = snoozeUntilMs ? formatTimeHHMM(snoozeUntilMs) : null;
               return (
                 <button
                   key={ev.id_evento}
@@ -802,9 +882,18 @@ export const EventsScreen: React.FC = () => {
                     <p className="text-[15.5px] font-bold text-[#6E3906] truncate">{ev.titulo}</p>
                     <p className="text-[12.5px] font-medium text-[#8A4505]">
                       {formatDateBR(ev.data)}
-                      {ev.horario ? ` às ${ev.horario}` : ''}
+                      {snoozeHorario
+                        ? ` às ${snoozeHorario}`
+                        : ev.horario
+                        ? ` às ${ev.horario}`
+                        : ''}
                       {ev.tipo_evento !== 'Alarme' && ev.local ? ` • ${ev.local}` : ''}
                     </p>
+                    {snoozeHorario && (
+                      <p className="text-[11px] font-bold text-[#D96B08]">
+                        Soneca ativa • Horário padrão: {ev.horario || '--:--'}
+                      </p>
+                    )}
                     {accepted.length > 0 && (
                       <p className="text-[11px] font-semibold text-[#B8651B]">
                         Avisos (2d/1d/1h/hora):{' '}
@@ -1113,34 +1202,47 @@ export const EventsScreen: React.FC = () => {
                   Nenhum alarme cadastrado ainda.
                 </p>
               ) : (
-                allAlarms.map((alarm) => (
-                  <div
-                    key={alarm.id_evento}
-                    className={`border-[1.5px] border-[#EBD7C3] rounded-2xl p-3 flex items-center justify-between gap-2 ${
-                      !alarm.alarme_ligado ? 'opacity-65 bg-[#F9F4EF]' : 'bg-[#FFFDFB]'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => openEditEvent(alarm.id_evento, 'Alarme', true)}
-                      className="flex-1 text-left"
+                allAlarms.map((alarm) => {
+                  const snoozeUntilMs = alarm.alarme_ligado
+                    ? snoozedAlarms[alarm.id_evento]
+                    : undefined;
+                  const snoozeHorario = snoozeUntilMs ? formatTimeHHMM(snoozeUntilMs) : null;
+                  return (
+                    <div
+                      key={alarm.id_evento}
+                      className={`border-[1.5px] border-[#EBD7C3] rounded-2xl p-3 flex items-center justify-between gap-2 ${
+                        !alarm.alarme_ligado ? 'opacity-65 bg-[#F9F4EF]' : 'bg-[#FFFDFB]'
+                      }`}
                     >
-                      <p className="text-[19px] font-bold text-[#8A4505]">
-                        {alarm.horario || '--:--'}
-                      </p>
-                      <p className="text-[14px] font-bold text-[#6E3906] truncate">{alarm.titulo}</p>
-                      <p className="text-[11.5px] font-semibold text-[#D96B08]">
-                        {alarm.frequencia || 'Uma vez'} • {getAnimalNames(alarm.animal)}
-                      </p>
-                    </button>
-                    <input
-                      type="checkbox"
-                      checked={alarm.alarme_ligado}
-                      onChange={(e) => handleQuickToggleAlarm(alarm, e.target.checked)}
-                      className="w-5 h-5 accent-[#D96B08] cursor-pointer"
-                    />
-                  </div>
-                ))
+                      <button
+                        type="button"
+                        onClick={() => openEditEvent(alarm.id_evento, 'Alarme', true)}
+                        className="flex-1 text-left"
+                      >
+                        <div className="flex items-baseline gap-2">
+                          <p className="text-[19px] font-bold text-[#8A4505]">
+                            {snoozeHorario || alarm.horario || '--:--'}
+                          </p>
+                          {snoozeHorario && (
+                            <span className="text-[11px] font-bold text-[#D96B08] bg-[#FFF3E6] border border-[#F0DFCE] px-1.5 py-0.5 rounded-md">
+                              Soneca • padrão {alarm.horario || '--:--'}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[14px] font-bold text-[#6E3906] truncate">{alarm.titulo}</p>
+                        <p className="text-[11.5px] font-semibold text-[#D96B08]">
+                          {alarm.frequencia || 'Uma vez'} • {getAnimalNames(alarm.animal)}
+                        </p>
+                      </button>
+                      <input
+                        type="checkbox"
+                        checked={alarm.alarme_ligado}
+                        onChange={(e) => handleQuickToggleAlarm(alarm, e.target.checked)}
+                        className="w-5 h-5 accent-[#D96B08] cursor-pointer"
+                      />
+                    </div>
+                  );
+                })
               )}
             </CustomScrollArea>
             <div className="shrink-0 grid grid-cols-2 gap-2 pt-2 border-t border-[#F0DFCE]">
@@ -1223,13 +1325,19 @@ export const EventsScreen: React.FC = () => {
 
               <div className="flex flex-col gap-1">
                 <label className="text-[12.5px] font-semibold text-[#8A4505]">Tipo de Evento *</label>
-                <select
+                <SelectModalField
                   ref={tipoRef}
-                  disabled={evTipoLocked}
+                  disabled={evTipoLocked || saving}
                   value={evTipo}
-                  aria-invalid={Boolean(fieldErrors.tipo)}
-                  onChange={(e) => {
-                    const nextType = e.target.value as TipoEvento | '';
+                  options={EVENT_TYPES.map((t) => ({ value: t, label: t }))}
+                  modalTitle="Selecionar Tipo de Evento"
+                  placeholder="Selecione..."
+                  hasError={Boolean(fieldErrors.tipo)}
+                  theme="orange"
+                  size="sm"
+                  aria-label="Tipo de Evento"
+                  onChange={(val) => {
+                    const nextType = val as TipoEvento | '';
                     setEvTipo(nextType);
                     if (nextType === 'Alarme') {
                       setEvLocal('');
@@ -1245,21 +1353,7 @@ export const EventsScreen: React.FC = () => {
                     setFieldErrors((p) => ({ ...p, horario: false }));
                     setFormError(null);
                   }}
-                  className={`h-10 bg-[#FFFDFB] rounded-lg px-3 text-[14px] focus:outline-none disabled:bg-[#F5EBE1] ${
-                    evTipo ? 'text-[#6E3906]' : 'text-[#9E8A78]'
-                  } ${
-                    fieldErrors.tipo
-                      ? 'border-[2.5px] border-[#E63946] focus:border-[#E63946]'
-                      : 'border-[1.5px] border-[#EBD7C3] focus:border-[#D96B08]'
-                  }`}
-                >
-                  <option value="">Selecione...</option>
-                  {EVENT_TYPES.map((t) => (
-                    <option key={t} value={t}>
-                      {t}
-                    </option>
-                  ))}
-                </select>
+                />
               </div>
 
               <div className="flex flex-col gap-1">
@@ -1305,24 +1399,20 @@ export const EventsScreen: React.FC = () => {
               <div className="grid grid-cols-2 gap-2">
                 <div className="flex flex-col gap-1">
                   <label className="text-[12.5px] font-semibold text-[#8A4505]">Dia *</label>
-                  <input
+                  <DatePickerField
                     ref={diaRef}
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={10}
-                    placeholder="dd-mm-aaaa"
                     value={evDia}
-                    onChange={(e) => {
-                      setEvDia(formatDateInputDDMMYYYY(e.target.value));
+                    onChange={(val) => {
+                      setEvDia(val);
                       if (fieldErrors.dia) setFieldErrors((p) => ({ ...p, dia: false }));
                       setFormError(null);
                     }}
-                    aria-invalid={Boolean(fieldErrors.dia)}
-                    className={`h-10 bg-[#FFFDFB] rounded-lg px-2.5 text-[13px] text-[#6E3906] focus:outline-none ${
-                      fieldErrors.dia
-                        ? 'border-[2.5px] border-[#E63946] focus:border-[#E63946]'
-                        : 'border-[1.5px] border-[#EBD7C3] focus:border-[#D96B08]'
-                    }`}
+                    disabled={saving}
+                    hasError={Boolean(fieldErrors.dia)}
+                    allowFuture={true}
+                    theme="orange"
+                    size="sm"
+                    aria-label="Dia"
                   />
                 </div>
                 <div className="flex flex-col gap-1">
@@ -1386,19 +1476,19 @@ export const EventsScreen: React.FC = () => {
                 <div className="bg-[#FFF8F1] border border-[#F0DFCE] rounded-xl p-3 flex flex-col gap-2.5">
                   <div className="flex flex-col gap-1">
                     <label className="text-[12.5px] font-semibold text-[#8A4505]">Frequência</label>
-                    <select
+                    <SelectModalField
                       value={evFrequencia}
-                      onChange={(e) =>
-                        setEvFrequencia(e.target.value as Exclude<FrequenciaAlarme, ''>)
+                      options={FREQUENCIA_OPTIONS.map((freq) => ({ value: freq, label: freq }))}
+                      modalTitle="Selecionar Frequência"
+                      disabled={saving}
+                      theme="orange"
+                      size="sm"
+                      surface="white"
+                      aria-label="Frequência"
+                      onChange={(val) =>
+                        setEvFrequencia(val as Exclude<FrequenciaAlarme, ''>)
                       }
-                      className="h-10 bg-white border-[1.5px] border-[#EBD7C3] rounded-lg px-3 text-[13.5px] text-[#6E3906]"
-                    >
-                      {FREQUENCIA_OPTIONS.map((freq) => (
-                        <option key={freq} value={freq}>
-                          {freq}
-                        </option>
-                      ))}
-                    </select>
+                    />
                   </div>
                   <label className="flex items-center justify-between text-[13px] font-semibold text-[#6E3906]">
                     <span>Alarme Ligado</span>
@@ -1539,15 +1629,7 @@ export const EventsScreen: React.FC = () => {
                 <button
                   type="button"
                   disabled={saving}
-                  onClick={async () => {
-                    setSaving(true);
-                    try {
-                      await removeEvent(evId);
-                      setFormModalVisible(false);
-                    } finally {
-                      setSaving(false);
-                    }
-                  }}
+                  onClick={() => setDeleteConfirmVisible(true)}
                   className="flex-1 h-10 rounded-full bg-[#E63946] text-white text-[12.5px] font-bold"
                 >
                   Excluir
@@ -1731,6 +1813,68 @@ export const EventsScreen: React.FC = () => {
                 className="h-10 rounded-full bg-[#D96B08] text-white text-[12.5px] font-bold"
               >
                 Confirmar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deleteConfirmVisible && evId && (
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !saving) setDeleteConfirmVisible(false);
+          }}
+          className="fixed inset-0 z-[65] bg-[#281402]/55 flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-[330px] bg-white rounded-[20px] p-5 flex flex-col gap-3">
+            <h4 className="text-[16px] font-bold text-[#8A4505]">
+              Excluir {evTipo === 'Alarme' ? 'Alarme' : 'Evento'}
+            </h4>
+            <p className="text-[13.5px] text-[#6E3906]">
+              Tem certeza que deseja excluir permanentemente este{' '}
+              {evTipo === 'Alarme' ? 'alarme' : 'evento'}
+              {evTitulo.trim() ? (
+                <>
+                  {' '}
+                  <strong>&ldquo;{evTitulo.trim()}&rdquo;</strong>
+                </>
+              ) : null}
+              ? Esta ação não pode ser desfeita.
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => setDeleteConfirmVisible(false)}
+                className="h-10 rounded-full border border-[#EBD7C3] text-[#8A4505] text-[12.5px] font-bold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={async () => {
+                  setSaving(true);
+                  try {
+                    await removeEvent(evId);
+                    setDeleteConfirmVisible(false);
+                    setFormModalVisible(false);
+                  } catch (error) {
+                    setDeleteConfirmVisible(false);
+                    setNoticeModal({
+                      title: 'Erro ao excluir',
+                      message:
+                        error instanceof ApiError
+                          ? error.message
+                          : 'Não foi possível excluir o evento.',
+                    });
+                  } finally {
+                    setSaving(false);
+                  }
+                }}
+                className="h-10 rounded-full bg-[#E63946] text-white text-[12.5px] font-bold disabled:opacity-50"
+              >
+                {saving ? 'Excluindo...' : 'Sim, excluir'}
               </button>
             </div>
           </div>

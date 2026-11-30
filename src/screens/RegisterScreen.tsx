@@ -9,7 +9,9 @@ import {
   INVALID_CELLPHONE_MESSAGE,
   isValidCellPhone,
 } from '../utils/phone';
-import { formatDateInputDDMMYYYY, validateDateInput } from '../utils/date';
+import { DatePickerField } from '../components/DatePickerField';
+import { SelectModalField } from '../components/SelectModalField';
+import { validateDateInput } from '../utils/date';
 
 interface RegisterScreenProps {
   onNavigateToLogin: () => void;
@@ -132,7 +134,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ onNavigateToLogi
         celularRef.current?.focus({ preventScroll: true });
       } else if (nextErrors.data_nascimento) {
         setErrorMessage(
-          birthCheck.error || 'Informe uma data de nascimento válida no formato dd-mm-aaaa.'
+          birthCheck.error || 'Informe uma data de nascimento válida no formato dd/mm/aaaa.'
         );
         dataNascimentoRef.current?.focus({ preventScroll: true });
       } else if (nextErrors.senha) {
@@ -274,41 +276,38 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ onNavigateToLogi
           <div className="grid grid-cols-2 gap-2.5">
             <div className="flex flex-col gap-1">
               <label className="text-[13px] font-semibold text-[#055C4D]">Nascimento</label>
-              <input
+              <DatePickerField
                 ref={dataNascimentoRef}
-                type="text"
-                inputMode="numeric"
-                maxLength={10}
-                placeholder="dd-mm-aaaa"
                 value={dataNascimento}
-                onChange={(e) => {
-                  setDataNascimento(formatDateInputDDMMYYYY(e.target.value));
+                onChange={(val) => {
+                  setDataNascimento(val);
                   if (fieldErrors.data_nascimento) {
                     setFieldErrors((p) => ({ ...p, data_nascimento: false }));
                   }
                 }}
-                aria-invalid={fieldErrors.data_nascimento || undefined}
-                className={`w-full h-11 bg-white rounded-xl px-3 text-[13.5px] text-[#04473B] outline-none ${
-                  fieldErrors.data_nascimento
-                    ? 'border-[2.5px] border-[#E63946] focus:border-[#E63946]'
-                    : 'border-[1.5px] border-[#C5E5DF] focus:border-[#089C83]'
-                }`}
+                disabled={busy}
+                hasError={Boolean(fieldErrors.data_nascimento)}
+                allowFuture={false}
+                theme="teal"
+                size="md"
+                aria-label="Nascimento"
               />
             </div>
             <div className="flex flex-col gap-1">
               <label className="text-[13px] font-semibold text-[#055C4D]">Gênero</label>
-              <select
+              <SelectModalField
                 value={genero}
-                onChange={(e) => setGenero(e.target.value)}
-                className="w-full h-11 bg-white border-[1.5px] border-[#C5E5DF] focus:border-[#089C83] rounded-xl px-3 text-[13.5px] text-[#04473B] outline-none"
-              >
-                <option value="">Selecione...</option>
-                {GENERO_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+                options={GENERO_OPTIONS}
+                modalTitle="Selecionar Gênero"
+                placeholder="Selecione..."
+                disabled={busy}
+                allowClear
+                clearLabel="Não informar"
+                theme="teal"
+                size="md"
+                aria-label="Gênero"
+                onChange={(val) => setGenero(val)}
+              />
             </div>
           </div>
 

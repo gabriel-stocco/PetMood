@@ -2,19 +2,27 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { ApiError } from '../services/api';
 import type { Animal, GeneroAnimal } from '../types';
-import { downloadAnimalPdf } from '../utils/animalPdf';
+import {
+  generateAndSaveAnimalPdf,
+  isMobilePdfFlow,
+  shareAnimalPdf,
+} from '../utils/animalPdf';
 import { PhotoSourceModal } from '../components/PhotoSourceModal';
 import { SpeciesDropdown, type SpeciesDropdownHandle } from '../components/SpeciesDropdown';
 import { CustomScrollArea, type CustomScrollAreaHandle } from '../components/CustomScrollbar';
 import { KeyboardAwareModal } from '../components/KeyboardAwareModal';
+import { DatePickerField } from '../components/DatePickerField';
+import { SelectModalField } from '../components/SelectModalField';
 import {
   formatDateDisplay,
-  formatDateInputDDMMYYYY,
   toDisplayDate,
   validateDateInput,
 } from '../utils/date';
 
-const GENDER_OPTIONS: Exclude<GeneroAnimal, ''>[] = ['Macho', 'Fêmea'];
+const GENDER_OPTIONS = [
+  { value: 'Macho', label: 'Macho' },
+  { value: 'Fêmea', label: 'Fêmea' },
+] as const;
 
 function formatDateBR(isoDate?: string): string {
   return formatDateDisplay(isoDate, 'Não informada');
@@ -33,14 +41,145 @@ export const HomeScreen: React.FC = () => {
 
   const slides = propagandas.slice(0, 5);
   const [currentSlide, setCurrentSlide] = useState(0);
+  const [dragOffset, setDragOffset] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
+
+  const carouselRef = useRef<HTMLDivElement | null>(null);
+  const dragStateRef = useRef<{
+    active: boolean;
+    pointerId: number | null;
+    startX: number;
+    startY: number;
+    startTime: number;
+    axis: 'none' | 'x' | 'y';
+    lastDx: number;
+  }>({
+    active: false,
+    pointerId: null,
+    startX: 0,
+    startY: 0,
+    startTime: 0,
+    axis: 'none',
+    lastDx: 0,
+  });
+  const suppressSlideClickRef = useRef(false);
 
   useEffect(() => {
-    if (slides.length <= 1) return;
+    if (slides.length > 0 && currentSlide >= slides.length) {
+      setCurrentSlide(0);
+    }
+  }, [currentSlide, slides.length]);
+
+  useEffect(() => {
+    if (slides.length <= 1 || isDragging) return;
     const timer = setInterval(() => {
       setCurrentSlide((prev) => (prev + 1) % slides.length);
     }, 5000);
     return () => clearInterval(timer);
-  }, [slides.length]);
+  }, [slides.length, currentSlide, isDragging]);
+
+  const goToPrevSlide = () => {
+    if (slides.length <= 1) return;
+    setCurrentSlide((prev) => (prev - 1 + slides.length) % slides.length);
+  };
+
+  const goToNextSlide = () => {
+    if (slides.length <= 1) return;
+    setCurrentSlide((prev) => (prev + 1) % slides.length);
+  };
+
+  const handleCarouselPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (slides.length <= 1) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button')) return;
+
+    dragStateRef.current = {
+      active: true,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startTime: Date.now(),
+      axis: 'none',
+      lastDx: 0,
+    };
+    suppressSlideClickRef.current = false;
+  };
+
+  const handleCarouselPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const state = dragStateRef.current;
+    if (!state.active || state.pointerId !== e.pointerId) return;
+
+    const dx = e.clientX - state.startX;
+    const dy = e.clientY - state.startY;
+
+    if (state.axis === 'none') {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      if (Math.abs(dy) > Math.abs(dx)) {
+        state.axis = 'y';
+        state.active = false;
+        return;
+      }
+      state.axis = 'x';
+      setIsDragging(true);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore capture errors on synthetic events
+      }
+    }
+
+    if (state.axis === 'x') {
+      state.lastDx = dx;
+      const atStart = currentSlide === 0 && dx > 0;
+      const atEnd = currentSlide === slides.length - 1 && dx < 0;
+      setDragOffset(atStart || atEnd ? dx * 0.45 : dx);
+    }
+  };
+
+  const finishCarouselDrag = (e: React.PointerEvent<HTMLDivElement>, cancelled = false) => {
+    const state = dragStateRef.current;
+    if (!state.active || state.pointerId !== e.pointerId) return;
+
+    const wasHorizontal = state.axis === 'x';
+    const dx = state.lastDx;
+    const elapsed = Date.now() - state.startTime;
+
+    state.active = false;
+    state.pointerId = null;
+    state.axis = 'none';
+    state.lastDx = 0;
+
+    if (wasHorizontal) {
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore release errors
+      }
+
+      if (!cancelled) {
+        const width = carouselRef.current?.clientWidth || 320;
+        const distanceThreshold = Math.min(48, width * 0.16);
+        const isQuickFlick = Math.abs(dx) >= 24 && elapsed < 260;
+
+        if (Math.abs(dx) >= distanceThreshold || isQuickFlick) {
+          suppressSlideClickRef.current = true;
+          if (dx < 0) {
+            goToNextSlide();
+          } else {
+            goToPrevSlide();
+          }
+        } else if (Math.abs(dx) > 8) {
+          suppressSlideClickRef.current = true;
+        }
+      }
+    }
+
+    setIsDragging(false);
+    setDragOffset(0);
+  };
 
   const [selectedPet, setSelectedPet] = useState<Animal | null>(null);
   const [detailsVisible, setDetailsVisible] = useState(false);
@@ -48,6 +187,7 @@ export const HomeScreen: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [pdfFeedback, setPdfFeedback] = useState<string | null>(null);
+  const [pdfOptionsVisible, setPdfOptionsVisible] = useState(false);
 
   const [editId, setEditId] = useState('');
   const [editNome, setEditNome] = useState('');
@@ -58,6 +198,16 @@ export const HomeScreen: React.FC = () => {
   const [editRacao, setEditRacao] = useState('');
   const [editObservacao, setEditObservacao] = useState('');
   const [editFoto, setEditFoto] = useState('');
+  const [initialEditValues, setInitialEditValues] = useState<{
+    nome: string;
+    especie: string;
+    genero: string;
+    raca: string;
+    nascimento: string;
+    racao: string;
+    observacao: string;
+    foto: string;
+  } | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
   const [editFieldErrors, setEditFieldErrors] = useState<{
     nome?: boolean;
@@ -68,7 +218,7 @@ export const HomeScreen: React.FC = () => {
 
   const editNomeRef = useRef<HTMLInputElement | null>(null);
   const editSpeciesRef = useRef<SpeciesDropdownHandle | null>(null);
-  const editGeneroRef = useRef<HTMLSelectElement | null>(null);
+  const editGeneroRef = useRef<HTMLButtonElement | null>(null);
   const editNascimentoRef = useRef<HTMLInputElement | null>(null);
   const editScrollRef = useRef<CustomScrollAreaHandle | null>(null);
 
@@ -90,16 +240,22 @@ export const HomeScreen: React.FC = () => {
   const openPetDetails = (pet: Animal) => {
     setSelectedPet(pet);
     setPdfFeedback(null);
+    setPdfOptionsVisible(false);
     setDetailsVisible(true);
   };
 
-  const handleDownloadPetPdf = async () => {
+  const handleGeneratePetPdf = async () => {
     if (!selectedPet || downloadingPdf) return;
+    setPdfOptionsVisible(false);
     setDownloadingPdf(true);
     setPdfFeedback(null);
     try {
-      const filename = await downloadAnimalPdf(selectedPet, eventos);
-      setPdfFeedback(`PDF gerado: ${filename}`);
+      const result = await generateAndSaveAnimalPdf(selectedPet, eventos);
+      setPdfFeedback(
+        result.locationLabel === 'Downloads'
+          ? `PDF gerado: ${result.filename}`
+          : `PDF salvo em ${result.locationLabel}: ${result.filename}`
+      );
     } catch {
       setPdfFeedback('Não foi possível gerar o PDF deste animal.');
     } finally {
@@ -107,20 +263,89 @@ export const HomeScreen: React.FC = () => {
     }
   };
 
+  const handleSharePetPdf = async () => {
+    if (!selectedPet || downloadingPdf) return;
+    setPdfOptionsVisible(false);
+    setDownloadingPdf(true);
+    setPdfFeedback(null);
+    try {
+      const result = await shareAnimalPdf(selectedPet, eventos);
+      if (result.shared) {
+        setPdfFeedback(`PDF pronto para envio: ${result.filename}`);
+      } else if (result.usedDownloadFallback) {
+        setPdfFeedback(`PDF gerado: ${result.filename}`);
+      }
+    } catch {
+      setPdfFeedback('Não foi possível compartilhar o PDF deste animal.');
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
+
+  const handleDownloadPetPdf = () => {
+    if (!selectedPet || downloadingPdf) return;
+    if (isMobilePdfFlow()) {
+      setPdfOptionsVisible(true);
+      return;
+    }
+    void handleGeneratePetPdf();
+  };
+
   const openEditForm = (pet: Animal) => {
+    const initial = {
+      nome: pet.nome || '',
+      especie: pet.especie || 'Cachorro',
+      genero: pet.genero || 'Macho',
+      raca: pet.raca || '',
+      nascimento: toDisplayDate(pet.data_nascimento),
+      racao: pet.racao || '',
+      observacao: pet.observacao || '',
+      foto: pet.foto || '',
+    };
     setEditId(pet.id_animal);
-    setEditNome(pet.nome || '');
-    setEditEspecie(pet.especie || 'Cachorro');
-    setEditGenero(pet.genero || 'Macho');
-    setEditRaca(pet.raca || '');
-    setEditNascimento(toDisplayDate(pet.data_nascimento));
-    setEditRacao(pet.racao || '');
-    setEditObservacao(pet.observacao || '');
-    setEditFoto(pet.foto || '');
+    setEditNome(initial.nome);
+    setEditEspecie(initial.especie);
+    setEditGenero(initial.genero);
+    setEditRaca(initial.raca);
+    setEditNascimento(initial.nascimento);
+    setEditRacao(initial.racao);
+    setEditObservacao(initial.observacao);
+    setEditFoto(initial.foto);
+    setInitialEditValues(initial);
     setEditError(null);
     setEditFieldErrors({});
     setDetailsVisible(false);
     setEditVisible(true);
+  };
+
+  const hasEditChanges = Boolean(
+    initialEditValues &&
+      (editNome !== initialEditValues.nome ||
+        editEspecie !== initialEditValues.especie ||
+        editGenero !== initialEditValues.genero ||
+        editRaca !== initialEditValues.raca ||
+        editNascimento !== initialEditValues.nascimento ||
+        editRacao !== initialEditValues.racao ||
+        editObservacao !== initialEditValues.observacao ||
+        editFoto !== initialEditValues.foto)
+  );
+
+  const handleRequestCloseEdit = () => {
+    if (saving) return;
+    if (!hasEditChanges) {
+      setEditVisible(false);
+      return;
+    }
+    setConfirmDialog({
+      visible: true,
+      title: 'Descartar Alterações',
+      message: 'Você fez alterações que ainda não foram salvas. Deseja sair mesmo assim?',
+      confirmLabel: 'Sim, sair',
+      destructive: true,
+      onConfirm: () => {
+        setEditVisible(false);
+      },
+    });
   };
 
   const handleDeletePet = () => {
@@ -184,7 +409,7 @@ export const HomeScreen: React.FC = () => {
         setEditError('Preencha Nome, Espécie e Gênero do animal.');
       } else {
         setEditError(
-          birthCheck.error || 'Informe uma data de nascimento válida no formato dd-mm-aaaa.'
+          birthCheck.error || 'Informe uma data de nascimento válida no formato dd/mm/aaaa.'
         );
       }
       editScrollRef.current?.scrollToTop();
@@ -247,45 +472,70 @@ export const HomeScreen: React.FC = () => {
       {/* Carrossel de Ofertas / Propagandas */}
       <section aria-label="Produtos em destaque">
         {slides.length > 0 && (
-          <div className="relative w-full h-[210px] rounded-[20px] overflow-hidden border-[1.5px] border-[#EBD7C3] bg-white shadow-[0_6px_18px_rgba(138,69,5,0.08)]">
-            <a
-              href={slides[currentSlide].link}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="block w-full h-full relative"
+          <div
+            ref={carouselRef}
+            onPointerDown={handleCarouselPointerDown}
+            onPointerMove={handleCarouselPointerMove}
+            onPointerUp={(e) => finishCarouselDrag(e, false)}
+            onPointerCancel={(e) => finishCarouselDrag(e, true)}
+            className="relative w-full h-[210px] rounded-[20px] overflow-hidden border-[1.5px] border-[#EBD7C3] bg-white shadow-[0_6px_18px_rgba(138,69,5,0.08)] touch-pan-y select-none"
+          >
+            <div
+              className={`flex w-full h-full ${
+                isDragging ? 'transition-none' : 'transition-transform duration-300 ease-out'
+              }`}
+              style={{
+                transform: `translate3d(calc(-${currentSlide * 100}% + ${dragOffset}px), 0, 0)`,
+              }}
             >
-              <img
-                src={slides[currentSlide].foto}
-                alt={slides[currentSlide].nome}
-                className="w-full h-full object-cover"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-[#3C1E02]/80 via-[#3C1E02]/15 to-transparent flex flex-col justify-end p-4 pb-8">
-                <span className="self-start px-2.5 py-0.5 rounded-full bg-[#D96B08] text-white text-[10.5px] font-bold mb-1">
-                  Oferta em destaque
-                </span>
-                <p className="text-white text-[15px] font-bold leading-snug">
-                  {slides[currentSlide].nome}
-                </p>
-              </div>
-            </a>
+              {slides.map((slide) => (
+                <a
+                  key={slide.id_propaganda}
+                  href={slide.link}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  draggable={false}
+                  onClick={(e) => {
+                    if (suppressSlideClickRef.current) {
+                      e.preventDefault();
+                      suppressSlideClickRef.current = false;
+                    }
+                  }}
+                  className="block w-full h-full shrink-0 relative"
+                >
+                  <img
+                    src={slide.foto}
+                    alt={slide.nome}
+                    draggable={false}
+                    className="w-full h-full object-cover pointer-events-none"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#3C1E02]/80 via-[#3C1E02]/15 to-transparent flex flex-col justify-end p-4 pb-8">
+                    <span className="self-start px-2.5 py-0.5 rounded-full bg-[#D96B08] text-white text-[10.5px] font-bold mb-1">
+                      Oferta em destaque
+                    </span>
+                    <p className="text-white text-[15px] font-bold leading-snug">
+                      {slide.nome}
+                    </p>
+                  </div>
+                </a>
+              ))}
+            </div>
 
             {slides.length > 1 && (
               <>
                 <button
                   type="button"
-                  onClick={() =>
-                    setCurrentSlide((prev) => (prev - 1 + slides.length) % slides.length)
-                  }
+                  onClick={goToPrevSlide}
                   aria-label="Slide anterior"
-                  className="absolute left-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white/90 text-[#8A4505] font-bold flex items-center justify-center shadow"
+                  className="absolute left-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white/90 text-[#8A4505] font-bold flex items-center justify-center shadow cursor-pointer"
                 >
                   &lt;
                 </button>
                 <button
                   type="button"
-                  onClick={() => setCurrentSlide((prev) => (prev + 1) % slides.length)}
+                  onClick={goToNextSlide}
                   aria-label="Próximo slide"
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white/90 text-[#8A4505] font-bold flex items-center justify-center shadow"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white/90 text-[#8A4505] font-bold flex items-center justify-center shadow cursor-pointer"
                 >
                   &gt;
                 </button>
@@ -296,7 +546,7 @@ export const HomeScreen: React.FC = () => {
                       type="button"
                       onClick={() => setCurrentSlide(idx)}
                       aria-label={`Slide ${idx + 1}`}
-                      className={`h-2 rounded-full transition-all ${
+                      className={`h-2 rounded-full transition-all cursor-pointer ${
                         idx === currentSlide ? 'w-5 bg-[#D96B08]' : 'w-2 bg-white/75'
                       }`}
                     />
@@ -545,11 +795,7 @@ export const HomeScreen: React.FC = () => {
 
       {/* Modal 2: Edição do Animal */}
       {editVisible && (
-        <KeyboardAwareModal
-          onBackdropClick={() => {
-            if (!saving) setEditVisible(false);
-          }}
-        >
+        <KeyboardAwareModal onBackdropClick={handleRequestCloseEdit}>
           <form
             noValidate
             onSubmit={handleSaveEdit}
@@ -559,7 +805,7 @@ export const HomeScreen: React.FC = () => {
               <h3 className="text-[17px] font-bold text-[#8A4505]">Editar Animal</h3>
               <button
                 type="button"
-                onClick={() => setEditVisible(false)}
+                onClick={handleRequestCloseEdit}
                 className="text-2xl text-[#B8651B] leading-none"
               >
                 ×
@@ -617,28 +863,23 @@ export const HomeScreen: React.FC = () => {
               </div>
               <div className="flex flex-col gap-1">
                 <label className="text-[12.5px] font-semibold text-[#8A4505]">Gênero *</label>
-                <select
+                <SelectModalField
                   ref={editGeneroRef}
                   value={editGenero}
-                  onChange={(e) => {
-                    setEditGenero(e.target.value);
+                  options={GENDER_OPTIONS}
+                  modalTitle="Selecionar Gênero"
+                  placeholder="Selecione..."
+                  disabled={saving}
+                  hasError={Boolean(editFieldErrors.genero)}
+                  theme="orange"
+                  size="sm"
+                  aria-label="Gênero"
+                  onChange={(val) => {
+                    setEditGenero(val);
                     if (editFieldErrors.genero) setEditFieldErrors((p) => ({ ...p, genero: false }));
                     setEditError(null);
                   }}
-                  aria-invalid={Boolean(editFieldErrors.genero)}
-                  className={`h-10 bg-[#FFFDFB] rounded-lg px-2.5 text-[13.5px] text-[#6E3906] focus:outline-none ${
-                    editFieldErrors.genero
-                      ? 'border-[2.5px] border-[#E63946] focus:border-[#E63946]'
-                      : 'border-[1.5px] border-[#EBD7C3] focus:border-[#D96B08]'
-                  }`}
-                >
-                  <option value="">Selecione...</option>
-                  {GENDER_OPTIONS.map((g) => (
-                    <option key={g} value={g}>
-                      {g}
-                    </option>
-                  ))}
-                </select>
+                />
               </div>
             </div>
 
@@ -654,26 +895,21 @@ export const HomeScreen: React.FC = () => {
               </div>
               <div className="flex flex-col gap-1">
                 <label className="text-[12.5px] font-semibold text-[#8A4505]">Nascimento</label>
-                <input
+                <DatePickerField
                   ref={editNascimentoRef}
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={10}
-                  placeholder="dd-mm-aaaa"
                   value={editNascimento}
-                  onChange={(e) => {
-                    setEditNascimento(formatDateInputDDMMYYYY(e.target.value));
+                  onChange={(val) => {
+                    setEditNascimento(val);
                     if (editFieldErrors.nascimento) {
                       setEditFieldErrors((p) => ({ ...p, nascimento: false }));
                     }
                     setEditError(null);
                   }}
-                  aria-invalid={Boolean(editFieldErrors.nascimento)}
-                  className={`h-10 bg-[#FFFDFB] rounded-lg px-2.5 text-[13px] text-[#6E3906] focus:outline-none ${
-                    editFieldErrors.nascimento
-                      ? 'border-[2.5px] border-[#E63946] focus:border-[#E63946]'
-                      : 'border-[1.5px] border-[#EBD7C3] focus:border-[#D96B08]'
-                  }`}
+                  hasError={Boolean(editFieldErrors.nascimento)}
+                  allowFuture={false}
+                  theme="orange"
+                  size="sm"
+                  aria-label="Nascimento"
                 />
               </div>
             </div>
@@ -736,7 +972,7 @@ export const HomeScreen: React.FC = () => {
             <div className="shrink-0 grid grid-cols-2 gap-2.5 pt-2 border-t border-[#F0DFCE]">
               <button
                 type="button"
-                onClick={() => setEditVisible(false)}
+                onClick={handleRequestCloseEdit}
                 className="h-10 rounded-full bg-white border border-[#EBD7C3] text-[#8A4505] text-[13px] font-bold"
               >
                 Cancelar
@@ -751,6 +987,112 @@ export const HomeScreen: React.FC = () => {
             </div>
           </form>
         </KeyboardAwareModal>
+      )}
+
+      {/* Modal 2B: Opções do PDF no Mobile */}
+      {pdfOptionsVisible && selectedPet && (
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !downloadingPdf) {
+              setPdfOptionsVisible(false);
+            }
+          }}
+          className="fixed inset-0 z-[60] bg-[#281402]/55 flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-[330px] bg-white rounded-[20px] border border-[#F0DFCE] p-5 flex flex-col gap-3">
+            <div className="flex items-center justify-between pb-2 border-b border-[#F0DFCE]">
+              <h4 className="text-[17px] font-bold text-[#8A4505]">Ficha em PDF</h4>
+              <button
+                type="button"
+                disabled={downloadingPdf}
+                onClick={() => setPdfOptionsVisible(false)}
+                className="text-2xl text-[#B8651B] leading-none"
+                aria-label="Fechar opções de PDF"
+              >
+                ×
+              </button>
+            </div>
+            <p className="text-[13px] text-[#6E3906] leading-relaxed">
+              Escolha o que deseja fazer com a ficha completa de{' '}
+              <strong>{selectedPet.nome}</strong>:
+            </p>
+            <div className="flex flex-col gap-2.5">
+              <button
+                type="button"
+                disabled={downloadingPdf}
+                onClick={() => {
+                  void handleGeneratePetPdf();
+                }}
+                className="w-full p-3.5 rounded-2xl bg-[#D96B08] text-white flex items-center gap-3 text-left active:scale-[0.99] transition-transform disabled:opacity-60"
+              >
+                <span className="w-10 h-10 rounded-full bg-white/20 flex items-center justify-center shrink-0">
+                  <svg
+                    viewBox="0 0 24 24"
+                    className="w-5 h-5"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={2.2}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="7 10 12 15 17 10" />
+                    <line x1="12" y1="15" x2="12" y2="3" />
+                  </svg>
+                </span>
+                <span className="flex flex-col">
+                  <span className="text-[14px] font-bold leading-tight">Gerar PDF</span>
+                  <span className="text-[11.5px] text-white/90 mt-0.5">
+                    Salva o arquivo PDF imediatamente no dispositivo
+                  </span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={downloadingPdf}
+                onClick={() => {
+                  void handleSharePetPdf();
+                }}
+                className="w-full p-3.5 rounded-2xl bg-[#FFF8F1] border-[1.5px] border-[#D96B08] text-[#8A4505] flex items-center gap-3 text-left active:scale-[0.99] transition-transform disabled:opacity-60"
+              >
+                <span className="w-10 h-10 rounded-full bg-[#FFE6CE] text-[#D96B08] flex items-center justify-center shrink-0">
+                  <svg
+                    viewBox="0 0 24 24"
+                    className="w-5 h-5"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={2.2}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <circle cx="18" cy="5" r="3" />
+                    <circle cx="6" cy="12" r="3" />
+                    <circle cx="18" cy="19" r="3" />
+                    <line x1="8.59" y1="13.51" x2="15.42" y2="17.49" />
+                    <line x1="15.41" y1="6.51" x2="8.59" y2="10.49" />
+                  </svg>
+                </span>
+                <span className="flex flex-col">
+                  <span className="text-[14px] font-bold leading-tight">Compartilhar PDF</span>
+                  <span className="text-[11.5px] text-[#B8651B] mt-0.5">
+                    Enviar por WhatsApp, e-mail e outros apps
+                  </span>
+                </span>
+              </button>
+            </div>
+            <button
+              type="button"
+              disabled={downloadingPdf}
+              onClick={() => setPdfOptionsVisible(false)}
+              className="h-10 rounded-full bg-white border border-[#EBD7C3] text-[#8A4505] text-[13px] font-bold mt-0.5"
+            >
+              Cancelar
+            </button>
+          </div>
+        </div>
       )}
 
       {/* Modal 3: Confirmação */}

@@ -1,251 +1,204 @@
-# PetMood — Reference / working cache
+# PetMood — Arquivo de Referência de Alterações (26/11/2026 – 27/11/2026)
 
-Last updated: 2026-11-25. Read this first when resuming work on this project.
-No secrets in this file: keys live in `aws/.env.deploy` and `.env.local` (both git-ignored).
+Este documento registra exclusivamente as alterações realizadas neste projeto desde ontem (**26/11/2026**) até hoje (**27/11/2026**), descrevendo para cada entrega **o motivo** da mudança, **como foi feito** tecnicamente e **os arquivos envolvidos** nas versões **Web**, **Mobile Android (Capacitor)** e **Expo (`expo-app/`)**.
 
 ---
 
-## 1. Goal (from the user)
+## 1. Plugin Nativo Android para Alarmes em Tela Cheia
 
-- Keep the app's design almost identical to the original AI Studio mock.
-- Move all data and business logic out of the frontend into **AWS**: DynamoDB tables, one API Gateway route, and
-  **one Lambda** with an internal router.
-- Follow `NEW-PROJECT-PLAYBOOK.md` but **ignore the corporate parts** (IAP, Microsoft login, Power Automate).
-  The app is not a company app.
-- Add **Google login**, while keeping e-mail/password sign-up. Both options appear in the UI.
-- Frontend runs on **Google Cloud Run** (AI Studio). At the end, tell the user the Cloud Run variables.
-- User chose to deploy into AWS account **786788037131** (profile `App-dev-786788037131`, sa-east-1), with the
-  `cc-` prefix and the `cc-lambda-boundary` permissions boundary.
+### Motivo
+Notificações comuns do WebView/Capacitor não acordam o celular de forma confiável quando a tela está bloqueada ou o aplicativo está fechado, nem garantem toque contínuo no canal de alarme do Android.
 
-## 2. Status
+### Como foi feito
+- Criado o plugin Capacitor local `petmood-alarm` em Java para Android (`plugins/petmood-alarm/`), integrado via `src/services/nativeAlarm.ts` e `src/services/nativeNotifications.ts`.
+- Usado `AlarmManager.setAlarmClock` (`PetMoodAlarmReceiver.java`) para agendamento exato resistente ao modo Doze.
+- Criado `PetMoodAlarmService.java` (`ForegroundService` do tipo `mediaPlayback`) que reproduz o toque no stream `USAGE_ALARM`, ativa vibração e publica notificação de prioridade máxima com `FullScreenIntent` e ações **Soneca (+5 min)** e **Desligar**.
+- Criada a Activity `PetMoodAlarmWakeActivity.java` (com `showWhenLocked`, `turnScreenOn` e `WakeLock`) para acender a tela e abrir o app sobre a tela de bloqueio.
+- Criados `PetMoodAlarmStorage.java` e `PetMoodBootReceiver.java` para persistir alarmes/sonecas e reagendá-los após reinicialização, atualização do app ou alteração de data/fuso.
 
-| Area | State |
-|---|---|
-| AWS backend | Deployed and working. 22 unit tests pass; 16/16 end-to-end checks pass (`aws/scripts/smoke.py`) |
-| Frontend → real API | Done. Mock removed from the bundle; production build tested locally through the proxy |
-| E-mail/password sign-up and login | Working end to end |
-| Google login | Code done; **not configured** (no OAuth client yet). Button shows "Login com Google não está configurado." |
-| Cloud Run deploy | Not done by Claude. User deploys via AI Studio and sets the variables (§7) |
-| Photos | S3 bucket `cc-petmood-files-786788037131`, key `img/<name>` (§6) |
-| Visual check in a real browser | Not done by Claude. User is testing at http://localhost:3000 |
+### Arquivos envolvidos
+- `plugins/petmood-alarm/package.json`, `index.js`, `index.d.ts`
+- `plugins/petmood-alarm/android/build.gradle`, `AndroidManifest.xml`
+- `plugins/petmood-alarm/android/src/main/java/com/petmood/alarm/PetMoodAlarmPlugin.java`
+- `plugins/petmood-alarm/android/src/main/java/com/petmood/alarm/PetMoodAlarmReceiver.java`
+- `plugins/petmood-alarm/android/src/main/java/com/petmood/alarm/PetMoodAlarmService.java`
+- `plugins/petmood-alarm/android/src/main/java/com/petmood/alarm/PetMoodAlarmWakeActivity.java`
+- `plugins/petmood-alarm/android/src/main/java/com/petmood/alarm/PetMoodAlarmStorage.java`
+- `plugins/petmood-alarm/android/src/main/java/com/petmood/alarm/PetMoodBootReceiver.java`
+- `src/services/nativeAlarm.ts`, `src/services/nativeNotifications.ts`
 
-## 3. Architecture
+---
 
-```
-Browser ──▶ Cloud Run: server.ts ── /api/<route> (POST) ──▶ API Gateway HTTP API e8rzy2qg6i ($default route)
-            adds x-api-key                                    ▼
-            /api/files/<name> (GET) ─────────────▶ Lambda cc-petmood-api (Python 3.13, handler.handler)
-            /api/config (Google client id)                    ▼
-                                         DynamoDB cc-petmood-* (users, identities, animals, vaccines,
-                                         events, tips, ads, files)
-```
+## 2. Tela Inicial de Carregamento (Splash) e Modal Global de Espera do Servidor
 
-- The browser never calls AWS and never sees the AWS URL or the key.
-- **Lambda checks on every request:**
-  1. `/health` is public.
-  2. If `API_KEY`/`JWT_SECRET` (or `BUCKET` when `FILE_STORE=s3`) is missing → 503.
-  3. Constant-time `x-api-key` check → 401 on failure.
-  4. Protected routes: verify the session token, then load the user (401 if missing).
-- **Identity comes only from the token.** The `id_usuario` the frontend sends in bodies is ignored.
-- **Sessions:** HS256 tokens signed by the Lambda (`JWT_SECRET`), valid 7 days, `iss=petmood`. The frontend keeps
-  them in localStorage, as the mock did.
-- **Passwords:** scrypt (n=2^14, r=8, p=1), Python stdlib only.
-- **Google login:** Google Identity Services *authorization-code popup* (`initCodeClient`, `redirect_uri=postmessage`).
-  - The browser gets a one-time code. `/googleLogin` exchanges it at `oauth2.googleapis.com/token` with the client
-    secret, then checks `iss`, `aud`, `exp`/`iat` and `email_verified`.
-  - No `cryptography` dependency: OIDC allows relying on TLS when the token comes straight from the token endpoint.
-  - Lookup order: Google identity → existing account with the same verified e-mail (linked) → new account
-    without a password.
-- The Lambda has no third-party dependencies (boto3 comes with the runtime).
+### Motivo
+Ao abrir o aplicativo, aparecia apenas uma mensagem simples em texto (`"Carregando PetMood"`). Além disso, operações que dependem de resposta do servidor (ler, criar, editar, deletar ou autenticar) não bloqueavam a interface com um feedback visual padronizado enquanto aguardavam o backend.
 
-## 4. AWS resources (account 786788037131, sa-east-1)
+### Como foi feito
+- Criado o componente `LoadingOverlay.tsx` contendo:
+  - **`AppSplashScreen`**: tela de abertura estilizada com gradiente creme do PetMood, anéis pulsantes, ícone SVG da pata de cachorro girando dentro do círculo laranja (`#D96B08`), título **PetMood** e pontos animados.
+  - **`ServerLoadingModal`**: overlay preto semitransparente (`rgba(0, 0, 0, 0.55)`) ocupando toda a tela com o SVG da pata girando centralizado enquanto houver qualquer requisição ativa.
+- Adicionado controle global de requisições pendentes (`pendingRequestCount`, `getPendingRequestCount`, `subscribePendingRequests`) na camada de API (`api.ts`), incrementado no início e decrementado em bloco `finally` de toda chamada ao servidor.
+- Incluída a opção `silent?: boolean` nas requisições para evitar que disparos automáticos em segundo plano (como `dispatchEventNotifications`) bloqueiem a tela do usuário.
+- Conectado no componente raiz (`App.tsx`) tanto no **Web/Capacitor** quanto no **Expo**.
 
-| Resource | Name / detail |
-|---|---|
-| Lambda | `cc-petmood-api`: python3.13, x86_64, 512 MB, 30 s |
-| IAM role | `cc-petmood-lambda-role` + boundary `cc-lambda-boundary`; inline policy `cc-petmood-access` (logs, DynamoDB `cc-petmood-*`, S3 on the bucket) |
-| HTTP API | `cc-petmood-http-api`, id `e8rzy2qg6i`, one `$default` route, AWS_PROXY payload 2.0, stage `$default` auto-deploy, throttling 50 burst / 25 rate |
-| API URL | `https://e8rzy2qg6i.execute-api.sa-east-1.amazonaws.com` (also in `aws/.api-url`) |
-| S3 bucket | `cc-petmood-files-786788037131`: private, encrypted, TLS-only policy. Photos at `img/<name>` (`FILE_STORE=s3`, §6) |
+### Arquivos envolvidos
+- Web / Capacitor Android: `src/components/LoadingOverlay.tsx`, `src/services/api.ts`, `src/App.tsx`
+- Expo: `expo-app/src/components/LoadingOverlay.tsx`, `expo-app/src/services/api.ts`, `expo-app/App.tsx`
 
-All tables are PAY_PER_REQUEST, with deletion protection and point-in-time recovery:
+---
 
-| Table | Key | Notes |
-|---|---|---|
-| `cc-petmood-users` | `id_usuario` | `nome, email, senha_hash?` (absent for Google-only), `google_sub?`, `celular, data_nascimento, genero, foto, notificacao_app, notificacao_whatsapp, criado_em, atualizado_em` |
-| `cc-petmood-identities` | `ident` | `email#<email>` or `google#<sub>` → `id_usuario`. Conditional puts keep e-mails and Google accounts unique |
-| `cc-petmood-animals` | `id_usuario` + `id_animal` | |
-| `cc-petmood-vaccines` | `id_usuario` + `id_vacina` | has `id_animal` |
-| `cc-petmood-events` | `id_usuario` + `id_evento` | `animal` = list of `{tabela, id_animal, nome}` |
-| `cc-petmood-tips` | `id_dicas` | seeded (5), has `ordem` |
-| `cc-petmood-ads` | `id_propaganda` | seeded (5), has `ordem` |
-| `cc-petmood-files` | `name` | photo bytes (`data` Binary); fallback only, used when `FILE_STORE=dynamodb` (currently unused) |
+## 3. Ícone de Notificação em Formato de Pata nas Cores do App
 
-**Lambda variables:**
+### Motivo
+As notificações exibidas pelo dispositivo precisavam identificar visualmente o PetMood com uma pata de cachorro nas cores principais do aplicativo (`#D96B08`), em vez de ícones genéricos do sistema.
 
-| Variable | Notes |
-|---|---|
-| `API_KEY` | |
-| `JWT_SECRET` | |
-| `TABLE_PREFIX` | `cc-petmood-` |
-| `BUCKET` | |
-| `FILE_STORE` | `s3` |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | set only once the user provides them |
+### Como foi feito
+- **Web / PWA:** gerados os arquivos `public/notification-icon.png` (pata nas cores laranja/branca do app) e `public/notification-badge.png` (silhueta monocromática 96x96) e vinculados no Service Worker (`public/sw.js`) e em `src/services/eventNotifications.ts`.
+- **Android (Capacitor):** criados o vetor monocromático `ic_stat_petmood_paw.xml` (usado na barra de status do Android com tint `#D96B08`) e o ícone grande colorido `ic_petmood_paw_large.png`, referenciados em `src/services/nativeNotifications.ts` e `PetMoodAlarmService.java`.
+- **Expo:** copiado o ícone monocromático em `expo-app/assets/notification-icon.png` e configurado no plugin `expo-notifications` em `expo-app/app.json` junto com `"color": "#D96B08"`.
 
-`deploy.sh` merges these with the existing variables; it never removes any.
+### Arquivos envolvidos
+- Web / PWA: `public/notification-icon.png`, `public/notification-badge.png`, `public/sw.js`, `src/services/eventNotifications.ts`
+- Capacitor Android: `plugins/petmood-alarm/android/src/main/res/drawable/ic_stat_petmood_paw.xml`, `plugins/petmood-alarm/android/src/main/res/drawable-nodpi/ic_petmood_paw_large.png`, `src/services/nativeNotifications.ts`, `plugins/petmood-alarm/android/src/main/java/com/petmood/alarm/PetMoodAlarmService.java`
+- Expo: `expo-app/assets/notification-icon.png`, `expo-app/app.json`
 
-## 5. API routes (all `POST` with a JSON body, except where noted)
+---
 
-| Route | Notes |
-|---|---|
-| `GET /health` | public, 200 `{status:"ok"}` |
-| `/login`, `/createAccount`, `/googleLogin` | public (still need the API key); return `{status, id_usuario, accessToken}`. `/googleLogin` takes `{code}` |
-| `/getAll` | same shape as the mock: `[usuario, {animais (with vacinas)}, {evento}, {dicas without artigo}, {propaganda ≤5}]` |
-| `/getTip`, `/getAccount` | |
-| `/updateAccount`, `/deleteAccount` | an e-mail change claims the new identity (409 if taken); delete cascades to all items, photos and identities |
-| `/createAnimal`, `/updateAnimal`, `/deleteAnimal` | renaming syncs the animal's name on events; delete cascades to vaccines and photos |
-| `/createEvent`, `/updateEvent`, `/deleteEvent` | animal refs are filtered to the user's own animals; names come from the DB |
-| `/createVaccine`, `/updateVaccine`, `/deleteVaccine` | `id_animal` must belong to the user |
-| `/dispatchEventNotifications` | same logic as the mock; WhatsApp is still `disparado_mock` (not integrated) |
-| `GET /files/<32hex>.<jpg\|png\|webp\|gif>` | returns photo bytes. Unguessable names act as the access control, because `<img>` tags can't send auth headers |
+## 4. Correção da Função Soneca (+5 min) e Retorno ao Horário Padrão ao Desligar
 
-**Validation ported from the mock:**
-- e-mail format, password of 8+ characters, Brazilian cellphone rule, WhatsApp requires a valid phone;
-- no future birth dates (judged in UTC−3);
-- photos ≤ 300k characters (413 if larger), alarms need a time, events need a type;
-- 403 on another user's records.
+### Motivo
+A função soneca do alarme não estava funcionando corretamente. O comportamento esperado é o de um despertador padrão: cada clique em **Soneca** deve somar +5 minutos ao horário original/agendado (ex.: `08:00 → 08:05 → 08:10`), e ao clicar em **Desligar**, a soneca deve ser encerrada fazendo o alarme voltar ao horário padrão cadastrado.
 
-**Additions beyond the mock:** text length caps (5000 characters), image type check by file signature, and photo
-values restricted to a data URL, http(s), or the item's current `/api/files/` value.
+### Como foi feito
+- Criada a função `computeSnoozeTriggerAtMs`, que calcula o próximo disparo somando exatamente 5 minutos a partir do horário agendado da ocorrência (alinhado ao minuto original, avançando em passos de 5 minutos se necessário para permanecer no futuro).
+- Mantido estado reativo `snoozedAlarms: Record<string, number>` no `AppContext`, sincronizado com o plugin nativo no Android (`getNativeSnoozedAlarms`) e com timers/notificações no Web e no Expo.
+- Atualizada a interface de alarmes (tela de alarme tocando, lista de eventos, modal de eventos do dia no calendário e central "Meus Alarmes") para mostrar o horário efetivo da soneca acompanhado do selo `Soneca • padrão HH:MM`.
+- Ao clicar em **Desligar**, o estado e o agendamento de soneca são removidos sem alterar `ev.horario` no banco, fazendo o alarme voltar automaticamente ao horário padrão original na próxima ocorrência.
+- No plugin Android (`PetMoodAlarmService.java` e `PetMoodAlarmStorage.java`), o botão nativo de soneca na notificação também aplica o mesmo cálculo (+5 min a partir do disparo agendado) e preserva `originalHorario` e `isSnooze`.
 
-**User object extra flags:** `login_google`, `possui_senha`. Secrets are never returned.
+### Arquivos envolvidos
+- Web / Capacitor Android: `src/services/eventNotifications.ts`, `src/services/nativeNotifications.ts`, `src/services/nativeAlarm.ts`, `src/context/AppContext.tsx`, `src/App.tsx`, `src/screens/EventsScreen.tsx`, `plugins/petmood-alarm/android/src/main/java/com/petmood/alarm/*`
+- Expo: `expo-app/src/services/eventNotifications.ts`, `expo-app/src/context/AppContext.tsx`, `expo-app/App.tsx`, `expo-app/src/screens/EventsScreen.tsx`
 
-## 6. S3 and `cc-lambda-boundary` (resolved 2026-11-25)
+---
 
-- At first the Lambda got: *"not authorized to perform: s3:PutObject ... because no permissions boundary allows the
-  s3:PutObject action"*. The boundary only allowed S3 on `cc-it-dashboard-attachments-786788037131/*`.
-- On 2026-11-25 the boundary statement was widened (by the user/admin) to cover every `cc-` bucket, e.g.
-  `arn:aws:s3:::cc-*-786788037131/*` for Get/Put/DeleteObject. The user's SSO role can't read the boundary
-  (`iam:GetPolicy` denied), so it was verified by testing.
-- Switched to `FILE_STORE=s3`; `deploy.sh` now defaults to `s3`. The smoke test passed 16/16: the photo upload and
-  serve worked, the bucket was empty again after `deleteAccount` (so DeleteObject works), and the logs show no AccessDenied.
-- Migration: the `cc-petmood-files` table was empty, so there was nothing to copy. The table is kept as a fallback
-  (`FILE_STORE=dynamodb bash aws/deploy.sh`).
+## 5. Padronização de Datas (`dd/mm/aaaa`) e Calendário Nativo do Dispositivo
 
-## 7. Cloud Run variables (tell the user / set in AI Studio)
+### Motivo
+O aplicativo utilizava o formato com hífen (`dd-mm-aaaa`) e digitação manual em vários campos de data. Era necessário padronizar todas as datas para `dd/mm/aaaa` e abrir o calendário nativo do dispositivo ao selecionar datas.
 
-| Variable | Value |
-|---|---|
-| `PETMOOD_API_URL` | `https://e8rzy2qg6i.execute-api.sa-east-1.amazonaws.com` |
-| `PETMOOD_API_KEY` | `API_KEY` from `aws/.env.deploy`, as a **Secret Manager reference**. Never print it |
-| `GOOGLE_CLIENT_ID` | OAuth Web client id (not created yet) |
+### Como foi feito
+- Atualizados `src/utils/date.ts` e `expo-app/src/utils/date.ts` para formatar, mascarar e validar datas no formato `dd/mm/aaaa`, mantendo compatibilidade interna com ISO (`aaaa-mm-dd`) na comunicação com a API.
+- Criado `src/components/DatePickerField.tsx` (Web/Capacitor) combinando exibição `dd/mm/aaaa` com `<input type="date">` nativo (suportando temas laranja e verde-água, restrição de datas futuras e botão de limpar para campos opcionais).
+- Criado `expo-app/src/components/DatePickerField.tsx` usando `@react-native-community/datetimepicker` (`display="calendar"` no Android, modal com calendário `inline` em `pt-BR` no iOS e fallback com máscara no Expo Web).
+- Substituídos todos os campos de data nas 6 telas de formulário (`HomeScreen`, `AddAnimalScreen`, `RegisterScreen`, `SettingsScreen`, `VaccinesScreen` e `EventsScreen`) e nos geradores de PDF (`animalPdf.ts` / `animalPdfHtml.ts`).
+- Atualizada a asserção de data formatada no teste unitário `expo-app/src/mocks/mockBackend.test.ts` (`15-04-2023` → `15/04/2023`).
 
-Cloud Run provides `PORT`. Build: `npm run build`; start: `npm start` (`node server.js`).
+### Arquivos envolvidos
+- Web / Capacitor Android: `src/utils/date.ts`, `src/components/DatePickerField.tsx`, `src/utils/animalPdf.ts`, `src/screens/HomeScreen.tsx`, `src/screens/AddAnimalScreen.tsx`, `src/screens/RegisterScreen.tsx`, `src/screens/SettingsScreen.tsx`, `src/screens/VaccinesScreen.tsx`, `src/screens/EventsScreen.tsx`
+- Expo: `expo-app/src/utils/date.ts`, `expo-app/src/components/DatePickerField.tsx`, `expo-app/src/utils/animalPdfHtml.ts`, `expo-app/src/mocks/mockBackend.test.ts`, e todas as 6 telas em `expo-app/src/screens/`
 
-## 8. Files created / changed
+---
 
-**New:**
+## 6. Carrossel Horizontal com Swipe e Seletores Personalizados
 
-| File | Purpose |
-|---|---|
-| `aws/lambda/handler.py` | the whole backend |
-| `aws/tests/test_handler.py` | 22 tests; stubs boto3/botocore, in-memory tables. Run with `npm run test:api` |
-| `aws/deploy.sh` | idempotent deploy: account check, secrets init, tables, seed, bucket, role+boundary, Lambda (zip via Python), env merge, HTTP API |
-| `aws/scripts/helpers.py` | zip, `.env.deploy` init, env merge, policies, seed requests (ASCII JSON for Windows) |
-| `aws/scripts/smoke.py` | end-to-end checks against the real API. Uses a `*.teste@example.com` account and deletes it afterwards |
-| `aws/seed/seed_data.json` | tips and ads |
-| `aws/seed/original-mock/` | the old `mockBackend.ts` and `mock_database.json`, moved out of `src/` for reference |
-| `server.ts` | Express: `/api/config`, `/api/files/:name`, `POST /api/:route` proxy; Vite middleware in dev, `dist/` in prod (prod = running `server.js` or `NODE_ENV=production`); loads `.env.local` |
-| `src/services/googleAuth.ts` | GIS code client; `prepareGoogleSignIn()` on mount so the popup opens inside the click |
-| `README.md` | architecture, run, deploy, Google setup |
-| `Reference.md` | this file |
+### Motivo
+No mobile, o carrossel de ofertas da Home precisava responder ao gesto natural de deslizar para os lados, e os campos de seleção precisavam manter a identidade visual do PetMood em vez de dropdowns nativos desalinhados.
 
-**Changed:**
-- `src/services/api.ts`: `fetch('/api/<route>')` instead of the mock; 401 on protected routes clears the session.
-- `src/types/index.ts`: `GoogleLoginPayload` is now `{code}`; `Usuario` has `login_google?` and `possui_senha?`.
-- `src/context/AppContext.tsx`: `signInWithGoogle(code)`.
-- `src/screens/LoginScreen.tsx`:
-  - the real Google popup;
-  - removed the "Conta de teste (Mock)" box and its test credentials;
-  - new "Esqueci minha senha" text.
-- `src/screens/RegisterScreen.tsx`: added an "ou" divider and a **"Cadastrar com o Google"** button (teal style).
-- `package.json`:
-  - scripts: `dev` = `tsx server.ts`; `build` = vite + esbuild bundle to `server.js`; `start` = `node server.js`;
-    `test:api`;
-  - `esbuild` bumped to `^0.28.0` (npm peer conflict with Vite 8). `bun.lock` is now stale; a `package-lock.json`
-    was created.
-- `tsconfig.json`: excludes `aws` and `server.js`.
-- `.gitignore`: adds `server.js`, `aws/.env.deploy`, `aws/.api-url`, `__pycache__/`.
-- `.env.example`: the three Cloud Run variables.
+### Como foi feito
+- Implementado controle de gestos horizontais (`onPointerDown` / `onPointerMove` / `onPointerUp` com deslocamento em tempo real e proteção contra clique acidental no link durante o arraste) em `src/screens/HomeScreen.tsx`, mantendo paridade com o `ScrollView horizontal pagingEnabled` do Expo.
+- Criado `src/components/SelectModalField.tsx` e refinado `src/components/SpeciesDropdown.tsx` para abrir modais de seleção padronizados no tema PetMood (laranja e verde-água no cadastro), espelhando os modais customizados já presentes no Expo.
 
-**Not touched:** `expo-app/` (it still has its own mock backend).
+### Arquivos envolvidos
+- `src/screens/HomeScreen.tsx`, `src/components/SelectModalField.tsx`, `src/components/SpeciesDropdown.tsx`
+- Telas consumidoras: `AddAnimalScreen.tsx`, `RegisterScreen.tsx`, `SettingsScreen.tsx`, `VaccinesScreen.tsx`, `EventsScreen.tsx`
 
-## 11. Android APK (Capacitor), added 2026-11-26
+---
 
-- **Approach:** Capacitor 8; the UI is bundled in the APK (`webDir: dist`), and the app's origin is `https://localhost`.
-  - API calls and photo URLs go to Cloud Run `https://petmood-200705042850.us-east1.run.app`
-    (`src/services/platform.ts`; `rewriteFileUrls` makes `/api/files/...` absolute when data comes in and relative
-    when it goes out).
-  - `server.ts` allows CORS for `https://localhost` only. **Cloud Run must be redeployed** for the APK to reach the API.
-- **Toolchain** (outside the repo):
-  - `C:\Android\jdk-21`, `C:\Android\sdk` (platforms 35+36, build-tools 35+36, platform-tools).
-  - Build with `npm run android:apk` (`scripts/build-apk.sh`) → `release/AniMood.apk`.
-- **Keystore:** `C:\Android\keys\animood-release.jks`, alias `animood`.
-  - The password is in `android/keystore.properties` (git-ignored).
-  - **Back up both files.** Losing them means installed apps can't be updated.
-  - SHA-1 `5B:0C:06:35:BC:4C:79:40:C6:1B:B7:2B:AD:9D:1B:42:DA:67:27:DB`.
-- **Google on Android:**
-  - `@capgo/capacitor-social-login` in `mode: 'offline'`, with `webClientId` from `/api/config`.
-  - `MainActivity` implements `ModifiedMainActivityForSocialLoginPlugin` (required for offline mode).
-  - The frontend sends `{code, platform:'android'}`; the Lambda exchanges it with `redirect_uri=''` (the web uses `'postmessage'`).
-  - **User step:** create an OAuth client of type **Android** (package `com.animood.app` + the SHA-1 above) in the
-    same Google Cloud project.
-- **Notifications:**
-  - `src/services/nativeNotifications.ts` rebuilds the OS schedule (2d/1d/1h/0m for each event, at most 60) whenever
-    the data changes, the app resumes, or permission is granted.
-  - `showBrowserNotification` is a no-op on native, except for snoozes (`notScheduled`).
-  - Channels: `petmood-lembretes` and `petmood-alarmes`.
-  - Tapping a notification opens the Events tab.
-- **Other native bits:**
-  - The Android back button goes to Home, then minimizes the app.
-  - PDF export goes through Filesystem (cache) and the Share sheet.
-  - Camera permission is in the manifest.
-- **Icons/splash:** generated from the login screen's paw logo (`assets/*.png`, `npx capacitor-assets generate --android`).
+## 7. Fechar Modal de Animal na Home Sem Confirmação Quando Não Há Alterações
 
-## 9. To do / open items
+### Motivo
+Ao abrir os dados/edição de um animal na Home e clicar fora do pop-up sem ter alterado nenhum campo, o aplicativo exibia desnecessariamente um modal pedindo confirmação para sair.
 
-1. **Google login setup (user):**
-   1. Create an OAuth consent screen and an OAuth client of type **Web application**.
-   2. Authorized JavaScript origins: the Cloud Run URL and `http://localhost:3000`. No redirect URI.
-   3. ~~Put the id and secret in `aws/.env.deploy` and deploy~~ done 2026-11-25 (Lambda has both; also set on Cloud Run).
-   4. Set `GOOGLE_CLIENT_ID` in `.env.local` and on Cloud Run.
-   5. Test with a real Google account (never tested yet).
-2. ~~S3 boundary fix~~ done 2026-11-25 (§6).
-3. **Cloud Run / AI Studio deploy** with the variables in §7, then a first real sign-in on the deployed URL.
-4. **APK:** redeploy Cloud Run (CORS), create the Android OAuth client, then test on a phone
-   (Google, notifications with the app closed, camera, PDF).
-5. **Optional improvements discussed (not done):**
-   - Per-account login throttling; today only the API Gateway's overall limit applies.
-   - Password reset flow (none exists; "Esqueci minha senha" only shows text).
-   - Account linking by verified Google e-mail: sign-up doesn't verify e-mails, so an attacker could pre-register a
-     victim's address and keep the password after the victim links Google. Consider e-mail verification, or
-     clearing the password on link.
-   - Real WhatsApp delivery.
-   - Update `expo-app` to use the same API.
-   - Regenerate `bun.lock` if AI Studio uses bun.
+### Como foi feito
+- Armazenado um snapshot dos valores iniciais (`initialEditValues`) ao abrir a edição do animal.
+- Calculada a flag `hasEditChanges` comparando todos os campos editáveis (`nome`, `especie`, `genero`, `raca`, `nascimento`, `racao`, `observacao`, `foto`) com `initialEditValues`.
+- Na função `handleRequestCloseEdit`, quando `hasEditChanges` é `false`, o modal fecha imediatamente; a confirmação de descarte só aparece quando existe ao menos uma modificação não salva.
+- Garantido também que o modal de visualização (`detailsVisible`) fecha diretamente ao clicar fora ou em Cancelar sem pedir confirmação.
 
-## 10. Environment notes / gotchas (this machine)
+### Arquivos envolvidos
+- Web / Capacitor Android: `src/screens/HomeScreen.tsx`
+- Expo: `expo-app/src/screens/HomeScreen.tsx`
 
-- **Node isn't installed.** A portable Node 22.21.1 (SHA-verified) is in this session's scratchpad, which may be
-  wiped. Use it with:
-  `export PATH="/c/Users/Joe_R/AppData/Local/Temp/claude/d2a95122278071c4/b0961b57-204d-442f-8421-02c0f17177a6/scratchpad/node/node-v22.21.1-win-x64:$PATH"`.
-  If it's gone, re-download it as in playbook §4.1.
-- **Python** 3.14 is installed. boto3 is not installed locally; tests use stubs.
-- **AWS:** always use `AWS_PROFILE=App-dev-786788037131`; the `default` profile has no credentials. Use
-  `MSYS_NO_PATHCONV=1` for `aws logs` commands in Git Bash, otherwise `/aws/lambda/...` gets rewritten to a
-  Windows path. Your role can't use `iam:SimulatePrincipalPolicy` or `iam:GetPolicy`.
-- **Dev server:** `npm run dev` on :3000. Port 3000 clashed with the **lei-do-bem** dev server (which listens on IPv6
-  `::`, so `localhost` went there). The user approved stopping it on 2026-11-25. Check
-  `Get-NetTCPConnection -LocalPort 3000,24678` before starting. Stopping the background task can leave the tsx child
-  process alive; kill its PID too.
-- **Never print** `API_KEY`, `JWT_SECRET` or the Google secret in tool output.
+---
+
+## 8. Voltar para a Home ao Clicar Novamente na Aba Ativa ou em Configurações
+
+### Motivo
+Quando o usuário já estava em uma das 4 abas da barra inferior (`Eventos`, `Vacinas`, `Dicas`, `Adicionar`) ou na tela de `Configurações` e clicava novamente no mesmo ícone, nada acontecia; o esperado era voltar para a tela inicial (`HomeScreen`).
+
+### Como foi feito
+- Ajustado o manipulador de navegação em `src/App.tsx` e `expo-app/App.tsx` para verificar se a aba/tela acionada já é a atual (`activeTab === target`). Quando verdadeiro, o estado de navegação retorna automaticamente para `'Home'`.
+
+### Arquivos envolvidos
+- Web / Capacitor Android: `src/App.tsx`
+- Expo: `expo-app/App.tsx`
+
+---
+
+## 9. Modal de Confirmação para Exclusão de Eventos (e Auditoria das Demais Exclusões)
+
+### Motivo
+Ao clicar em **Excluir** dentro de um evento ou alarme na versão Web/Capacitor, o item era apagado imediatamente sem confirmação (e no Expo usava `Alert.alert` nativo, fora do padrão visual dos demais modais e sem suporte no Expo Web). Também foi solicitada a verificação de todas as demais exclusões do app.
+
+### Como foi feito
+- **Web / Capacitor Android (`src/screens/EventsScreen.tsx`):** adicionado o estado `deleteConfirmVisible`, alterado o botão **Excluir** do formulário de evento/alarme para abrir o modal de confirmação (exibindo o tipo e título do registro e aviso de ação irreversível) e adicionada tratativa de erro com `noticeModal`.
+- **Expo (`expo-app/src/screens/EventsScreen.tsx`):** substituído o `Alert.alert` em `handleDeleteEvent` pelo modal estilizado PetMood (`deleteConfirmVisible` + `handleConfirmDeleteEvent`), consistente com o modal de exclusão em lote.
+- **Auditoria das demais exclusões (confirmadas com modal nas duas bases):**
+  - Excluir animal (`HomeScreen`).
+  - Excluir vacina (`VaccinesScreen`).
+  - Excluir eventos em lote (`EventsScreen`).
+  - Sair da conta e excluir conta (`SettingsScreen`).
+
+### Arquivos envolvidos
+- Web / Capacitor Android: `src/screens/EventsScreen.tsx`
+- Expo: `expo-app/src/screens/EventsScreen.tsx`
+
+---
+
+## 10. Opções de PDF no Mobile: "Gerar PDF" e "Compartilhar PDF"
+
+### Motivo
+No mobile, o botão de PDF abria diretamente o menu de compartilhamento sem dar a opção de apenas gerar/salvar o PDF imediatamente. Foi solicitado que, no mobile, o clique exiba duas opções: **Gerar PDF** (gera imediatamente o arquivo) e **Compartilhar PDF** (abre o compartilhamento padrão do Android para enviar por WhatsApp e outros apps).
+
+### Como foi feito
+- **Web / Capacitor Android (`src/utils/animalPdf.ts`, `src/screens/HomeScreen.tsx`):**
+  - Adicionada a detecção `isMobilePdfFlow()` (verdadeira em `IS_NATIVE` e navegadores mobile). No desktop Web, o clique continua baixando o PDF diretamente.
+  - Criada `generateAndSaveAnimalPdf`: no Android Capacitor, grava o arquivo PDF imediatamente no dispositivo em `Directory.Documents` (`PetMood/<arquivo>.pdf`), com fallback automático para `Directory.External` e `Directory.Data`; na Web, chama `doc.save(filename)`.
+  - Criada `shareAnimalPdf`: no Android Capacitor, grava em `Directory.Cache` e aciona `Share.share` (`@capacitor/share`) com `files: [saved.uri]`, abrindo o compartilhamento nativo de arquivos do Android (WhatsApp, Gmail, Drive etc.); em navegadores mobile compatíveis, utiliza `navigator.share({ files: [file] })`.
+  - Criado o modal **"Ficha em PDF"** em `src/screens/HomeScreen.tsx` com os dois cartões de ação (**Gerar PDF** e **Compartilhar PDF**) e botão **Cancelar**.
+- **Expo (`expo-app/src/utils/animalPdf.ts`, `expo-app/src/screens/HomeScreen.tsx`):**
+  - Separada a lógica em `generateAnimalPdf` (chama `Print.printToFileAsync` gerando o PDF imediatamente) e `shareAnimalPdf` (gera via `Print.printToFileAsync` e abre o menu nativo via `Sharing.shareAsync` com `mimeType: 'application/pdf'`).
+  - Adicionado o mesmo modal **"Ficha em PDF"** em `expo-app/src/screens/HomeScreen.tsx` para plataformas mobile (`Platform.OS !== 'web'`).
+
+### Arquivos envolvidos
+- Web / Capacitor Android: `src/utils/animalPdf.ts`, `src/screens/HomeScreen.tsx`
+- Expo: `expo-app/src/utils/animalPdf.ts`, `expo-app/src/screens/HomeScreen.tsx`
+
+---
+
+## Resumo de Paridade Entre Plataformas
+
+| Alteração | Web | Capacitor Android (`src/` + `plugins/`) | Expo (`expo-app/`) |
+|---|---|---|---|
+| Plugin nativo de alarme em tela cheia | — | Sim | via `expo-notifications` |
+| Splash animada + modal preto com pata girando em requisições | Sim | Sim | Sim |
+| Ícone de notificação (pata nas cores do app) | Sim | Sim | Sim |
+| Soneca (+5 min) + volta ao horário padrão ao desligar | Sim | Sim | Sim |
+| Datas `dd/mm/aaaa` + calendário nativo | Sim | Sim | Sim |
+| Carrossel horizontal arrastável + seletores PetMood | Sim | Sim | Sim |
+| Fechar modal da Home sem confirmação quando sem alterações | Sim | Sim | Sim |
+| Clicar novamente na aba ativa / Configurações volta à Home | Sim | Sim | Sim |
+| Modal de confirmação na exclusão individual de eventos/alarmes | Sim | Sim | Sim |
+| Modal de PDF no mobile (**Gerar PDF** / **Compartilhar PDF**) | Sim (mobile web) / Download direto (desktop) | Sim (`Filesystem` + `Share`) | Sim (`expo-print` + `expo-sharing`) |

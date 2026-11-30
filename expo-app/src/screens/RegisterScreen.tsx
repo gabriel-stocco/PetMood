@@ -16,6 +16,10 @@ import {
 import { LinearGradient } from 'expo-linear-gradient';
 import Svg, { Circle, Ellipse, Line, Path, Polyline, Rect } from 'react-native-svg';
 import { CustomScrollView } from '../components/CustomScrollView';
+import {
+  DatePickerField,
+  DatePickerFieldHandle,
+} from '../components/DatePickerField';
 import { PhotoSourceModal } from '../components/PhotoSourceModal';
 import { useApp } from '../context/AppContext';
 import { ApiError } from '../services/api';
@@ -25,7 +29,7 @@ import {
   INVALID_CELLPHONE_MESSAGE,
   isValidCellPhone,
 } from '../utils/phone';
-import { formatDateInputDDMMYYYY, validateDateInput } from '../utils/date';
+import { validateDateInput } from '../utils/date';
 
 interface RegisterScreenProps {
   onNavigateToLogin: () => void;
@@ -74,7 +78,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
   const nomeInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
   const emailInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
   const celularInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
-  const nascimentoInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
+  const nascimentoInputRef = useRef<DatePickerFieldHandle | null>(null);
   const senhaInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
   const confirmarSenhaInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
 
@@ -133,7 +137,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
         setErrorMessage(INVALID_CELLPHONE_MESSAGE);
       } else if (birthErr) {
         setErrorMessage(
-          birthCheck.error || 'Data de nascimento inválida (use dd-mm-aaaa).'
+          birthCheck.error || 'Data de nascimento inválida (use dd/mm/aaaa).'
         );
       } else if (senhaErr) {
         setErrorMessage('A senha deve ter pelo menos 8 caracteres.');
@@ -345,27 +349,23 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
               {/* Data de Nascimento */}
               <View style={styles.formGroup}>
                 <Text style={styles.label}>Data de nascimento</Text>
-                <TextInput
+                <DatePickerField
                   ref={nascimentoInputRef}
                   value={dataNascimento}
-                  onChangeText={(txt) => {
-                    setDataNascimento(formatDateInputDDMMYYYY(txt));
+                  onChange={(nextDate) => {
+                    setDataNascimento(nextDate);
                     if (fieldErrors.data_nascimento) {
                       setFieldErrors((p) => ({ ...p, data_nascimento: false }));
                     }
                   }}
-                  onFocus={() => setFocusedField('data_nascimento')}
-                  onBlur={() => setFocusedField(null)}
-                  placeholder="dd-mm-aaaa"
-                  placeholderTextColor="#7D9994"
-                  keyboardType="number-pad"
-                  maxLength={10}
-                  editable={!busy}
-                  style={[
-                    styles.input,
-                    focusedField === 'data_nascimento' && styles.inputFocused,
-                    fieldErrors.data_nascimento && styles.inputError,
-                  ]}
+                  theme="teal"
+                  allowFuture={false}
+                  disabled={busy}
+                  hasError={Boolean(fieldErrors.data_nascimento)}
+                  placeholder="dd/mm/aaaa"
+                  accessibilityLabel="Selecionar data de nascimento"
+                  modalTitle="Data de Nascimento"
+                  height={44}
                 />
               </View>
 

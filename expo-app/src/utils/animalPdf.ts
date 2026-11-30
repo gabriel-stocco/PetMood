@@ -6,7 +6,21 @@ import { buildAnimalPdfHtml } from './animalPdfHtml';
 
 export { buildAnimalPdfHtml, getAnimalEvents, getAnimalVaccines } from './animalPdfHtml';
 
-export async function exportAnimalPdf(
+export async function generateAnimalPdf(
+  pet: Animal,
+  eventos: Evento[]
+): Promise<{ uri?: string }> {
+  const html = buildAnimalPdfHtml(pet, eventos);
+  if (Platform.OS === 'web') {
+    await Print.printAsync({ html });
+    return {};
+  }
+
+  const { uri } = await Print.printToFileAsync({ html });
+  return { uri };
+}
+
+export async function shareAnimalPdf(
   pet: Animal,
   eventos: Evento[]
 ): Promise<{ uri?: string; shared: boolean }> {
@@ -22,9 +36,16 @@ export async function exportAnimalPdf(
     await Sharing.shareAsync(uri, {
       mimeType: 'application/pdf',
       UTI: 'com.adobe.pdf',
-      dialogTitle: `Ficha de ${pet.nome}`,
+      dialogTitle: `Compartilhar ficha de ${pet.nome}`,
     });
     return { uri, shared: true };
   }
   return { uri, shared: false };
+}
+
+export async function exportAnimalPdf(
+  pet: Animal,
+  eventos: Evento[]
+): Promise<{ uri?: string; shared: boolean }> {
+  return shareAnimalPdf(pet, eventos);
 }

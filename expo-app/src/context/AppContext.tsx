@@ -14,6 +14,7 @@ import {
   REMINDER_OFFSETS,
   cancelAllExpoSnoozeAlarms,
   cancelExpoEventSnoozeAndCurrentAlarm,
+  computeSnoozeTriggerAtMs,
   formatReminderNotification,
   formatTimeHHMM,
   getAcceptedChannels,
@@ -71,6 +72,9 @@ export interface ActiveRingingAlarm {
   ev: Evento;
   animaisNomes: string;
   horario: string;
+  originalHorario: string;
+  triggerAtMs: number;
+  isSnooze?: boolean;
 }
 
 interface AppContextValue {
@@ -87,6 +91,7 @@ interface AppContextValue {
   vaccineFilterAnimalId: string | null;
   activeBanner: ActiveNotificationBanner | null;
   activeRingingAlarm: ActiveRingingAlarm | null;
+  snoozedAlarms: Record<string, number>;
   activePhotoViewer: ActivePhotoViewer | null;
   openPhotoViewer: (src: string, title?: string) => void;
   closePhotoViewer: () => void;
@@ -151,6 +156,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     useState<ActiveNotificationBanner | null>(null);
   const [activeRingingAlarm, setActiveRingingAlarm] =
     useState<ActiveRingingAlarm | null>(null);
+  const [snoozedAlarms, setSnoozedAlarms] = useState<Record<string, number>>(
+    {}
+  );
   const [activePhotoViewer, setActivePhotoViewer] =
     useState<ActivePhotoViewer | null>(null);
 
@@ -165,6 +173,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const activeRingingAlarmRef = useRef<ActiveRingingAlarm | null>(null);
   const eventosRef = useRef<Evento[]>(eventos);
   eventosRef.current = eventos;
+  const animaisRef = useRef<Animal[]>(animais);
+  animaisRef.current = animais;
+
+  const setSnoozeTarget = useCallback((id_evento: string, targetMs: number) => {
+    snoozedUntilByEventRef.current.set(id_evento, targetMs);
+    setSnoozedAlarms((prev) =>
+      prev[id_evento] === targetMs ? prev : { ...prev, [id_evento]: targetMs }
+    );
+  }, []);
+
+  const deleteSnoozeTarget = useCallback((id_evento: string) => {
+    snoozedUntilByEventRef.current.delete(id_evento);
+    setSnoozedAlarms((prev) => {
+      if (!(id_evento in prev)) return prev;
+      const next = { ...prev };
+      delete next[id_evento];
+      return next;
+    });
+  }, []);
+
+  const clearAllSnoozeTargets = useCallback(() => {
+    snoozedUntilByEventRef.current.clear();
+    setSnoozedAlarms((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+  }, []);
 
   const updateActiveRingingAlarm = useCallback(
     (next: ActiveRingingAlarm | null) => {
@@ -225,13 +257,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       if (!snoozeUntil) return false;
       if (nowMs >= snoozeUntil - 1500) {
         if (nowMs > snoozeUntil + 30_000) {
-          snoozedUntilByEventRef.current.delete(id_evento);
+          deleteSnoozeTarget(id_evento);
         }
         return false;
       }
       return true;
     },
-    []
+    [deleteSnoozeTarget]
   );
 
   const clearSnoozeForEvent = useCallback(
@@ -241,7 +273,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         clearTimeout(existingTimeout);
         snoozeTimeoutsRef.current.delete(id_evento);
       }
-      snoozedUntilByEventRef.current.delete(id_evento);
+      deleteSnoozeTarget(id_evento);
       if (activeRingingAlarmRef.current?.ev.id_evento === id_evento) {
         stopNativeAlarmSound();
         updateActiveRingingAlarm(null);
@@ -255,7 +287,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         );
       }
     },
-    [updateActiveRingingAlarm]
+    [deleteSnoozeTarget, updateActiveRingingAlarm]
   );
 
   const suppressCurrentAlarmOccurrence = useCallback(
@@ -280,11 +312,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       markKeysDispatched(keys);
       keys.forEach((k) => dismissedRingKeysRef.current.add(k));
       if (snoozeUntilMs) {
-        snoozedUntilByEventRef.current.set(ev.id_evento, snoozeUntilMs);
+        setSnoozeTarget(ev.id_evento, snoozeUntilMs);
       }
       return keys;
     },
-    [markKeysDispatched]
+    [markKeysDispatched, setSnoozeTarget]
   );
 
   const dismissRingingAlarm = useCallback(() => {
@@ -308,99 +340,155 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     updateActiveRingingAlarm,
   ]);
 
+  const fireSnoozedAlarmInForeground = useCallback(
+    (id_evento: string, snoozeUntilMs: number, animaisFallback?: string) => {
+      const snoozeId = `alarm-snooze-${id_evento}-${snoozeUntilMs}`;
+      const existingTimeout = snoozeTimeoutsRef.current.get(id_evento);
+      if (existingTimeout) {
+        clearTimeout(existingTimeout);
+        snoozeTimeoutsRef.current.delete(id_evento);
+      }
+
+      const stillActive = eventosRef.current.find(
+        (item) =>
+          item.id_evento === id_evento &&
+          item.tipo_evento === 'Alarme' &&
+          item.alarme_ligado
+      );
+      if (!stillActive) {
+        deleteSnoozeTarget(id_evento);
+        void cancelExpoEventSnoozeAndCurrentAlarm(
+          id_evento,
+          [],
+          undefined,
+          true
+        );
+        return;
+      }
+
+      if (dispatchedKeysRef.current.has(snoozeId)) return;
+      markKeysDispatched([snoozeId]);
+
+      const currentTarget = snoozedUntilByEventRef.current.get(id_evento);
+      if (currentTarget && currentTarget <= snoozeUntilMs + 1500) {
+        deleteSnoozeTarget(id_evento);
+      }
+
+      const snoozeHorario = formatTimeHHMM(snoozeUntilMs);
+      const originalHorario = stillActive.horario || '09:00';
+      const resolvedAnimais =
+        getEventAnimalNames(stillActive, animaisRef.current) ||
+        animaisFallback ||
+        'Pet';
+
+      void startNativeAlarmSound();
+      void presentExpoImmediateNotification(
+        '⏰ Alarme PetMood (Soneca)',
+        `${stillActive.titulo} (${resolvedAnimais}) • ${snoozeHorario} (padrão ${originalHorario})`,
+        {
+          identifier: snoozeId,
+          isAlarm: true,
+          data: {
+            id_evento: stillActive.id_evento,
+            titulo: stillActive.titulo,
+            horario: snoozeHorario,
+            originalHorario,
+            animaisNomes: resolvedAnimais,
+            frequencia: stillActive.frequencia || '',
+            data: stillActive.data,
+            isAlarm: true,
+            isSnooze: true,
+            snoozeId,
+            snoozeTargetMs: snoozeUntilMs,
+            source: 'foreground',
+          },
+        }
+      );
+      updateActiveRingingAlarm({
+        ev: stillActive,
+        animaisNomes: resolvedAnimais,
+        horario: snoozeHorario,
+        originalHorario,
+        triggerAtMs: snoozeUntilMs,
+        isSnooze: true,
+      });
+    },
+    [deleteSnoozeTarget, markKeysDispatched, updateActiveRingingAlarm]
+  );
+
   const scheduleSnoozeForEvent = useCallback(
     (
       ev: Evento,
       animaisNomes: string,
       minutes = 5,
-      extraRingKey?: string
+      extraRingKey?: string,
+      baseTriggerMs?: number
     ) => {
-      const safeMinutes = Math.max(1, minutes);
+      const safeMinutes = Math.max(1, Math.round(minutes));
       const nowMs = Date.now();
-      const snoozeUntilMs = nowMs + safeMinutes * 60 * 1000;
-      const snoozeId = `alarm-snooze-${ev.id_evento}-${snoozeUntilMs}`;
+      const liveEv =
+        eventosRef.current.find((item) => item.id_evento === ev.id_evento) ||
+        ev;
+      const originalHorario = liveEv.horario || ev.horario || '09:00';
+      const scheduledBaseMs =
+        baseTriggerMs ??
+        getEffectiveEventDateTimeMs(liveEv, nowMs, RECENT_WINDOW_MS);
+      const snoozeUntilMs = computeSnoozeTriggerAtMs(
+        scheduledBaseMs,
+        nowMs,
+        safeMinutes,
+        originalHorario
+      );
+      const snoozeId = `alarm-snooze-${liveEv.id_evento}-${snoozeUntilMs}`;
       const snoozeHorario = formatTimeHHMM(snoozeUntilMs);
+      const delayMs = Math.max(1000, snoozeUntilMs - nowMs);
 
       stopNativeAlarmSound();
       updateActiveRingingAlarm(null);
 
-      const existingTimeout = snoozeTimeoutsRef.current.get(ev.id_evento);
+      const existingTimeout = snoozeTimeoutsRef.current.get(liveEv.id_evento);
       if (existingTimeout) {
         clearTimeout(existingTimeout);
-        snoozeTimeoutsRef.current.delete(ev.id_evento);
+        snoozeTimeoutsRef.current.delete(liveEv.id_evento);
       }
 
       const suppressedKeys = suppressCurrentAlarmOccurrence(
-        ev,
+        liveEv,
         nowMs,
         snoozeUntilMs,
         extraRingKey
       );
 
-      void scheduleExpoSnoozeAlarm(ev, animaisNomes, safeMinutes, {
+      void scheduleExpoSnoozeAlarm(liveEv, animaisNomes, safeMinutes, {
         snoozeId,
         triggerAtMs: snoozeUntilMs,
+        baseTriggerMs: scheduledBaseMs ?? undefined,
+        originalHorario,
         cancelIdentifiers: suppressedKeys,
       });
 
+      showBanner({
+        id: `snooze-confirm-${liveEv.id_evento}-${nowMs}`,
+        title: `Soneca ativada • +${safeMinutes} min`,
+        message: `"${liveEv.titulo}" tocará novamente às ${snoozeHorario} (horário padrão: ${originalHorario}).`,
+        channels: ['app'],
+        janelaLabel: `Soneca ${snoozeHorario}`,
+      });
+
       const timeoutId = setTimeout(() => {
-        snoozeTimeoutsRef.current.delete(ev.id_evento);
-        const stillActive = eventosRef.current.find(
-          (item) =>
-            item.id_evento === ev.id_evento &&
-            item.tipo_evento === 'Alarme' &&
-            item.alarme_ligado
+        snoozeTimeoutsRef.current.delete(liveEv.id_evento);
+        fireSnoozedAlarmInForeground(
+          liveEv.id_evento,
+          snoozeUntilMs,
+          animaisNomes
         );
-        if (!stillActive) {
-          snoozedUntilByEventRef.current.delete(ev.id_evento);
-          void cancelExpoEventSnoozeAndCurrentAlarm(
-            ev.id_evento,
-            [],
-            undefined,
-            true
-          );
-          return;
-        }
-        if (dispatchedKeysRef.current.has(snoozeId)) return;
-        markKeysDispatched([snoozeId]);
+      }, delayMs);
 
-        const currentTarget = snoozedUntilByEventRef.current.get(ev.id_evento);
-        if (currentTarget && currentTarget <= snoozeUntilMs + 1500) {
-          snoozedUntilByEventRef.current.delete(ev.id_evento);
-        }
-
-        void startNativeAlarmSound();
-        void presentExpoImmediateNotification(
-          '⏰ Alarme PetMood (Soneca)',
-          `${stillActive.titulo} (${animaisNomes}) • ${snoozeHorario}`,
-          {
-            identifier: snoozeId,
-            isAlarm: true,
-            data: {
-              id_evento: stillActive.id_evento,
-              titulo: stillActive.titulo,
-              horario: snoozeHorario,
-              animaisNomes,
-              frequencia: stillActive.frequencia || '',
-              data: stillActive.data,
-              isAlarm: true,
-              snoozeId,
-              snoozeTargetMs: snoozeUntilMs,
-              source: 'foreground',
-            },
-          }
-        );
-        updateActiveRingingAlarm({
-          ev: stillActive,
-          animaisNomes,
-          horario: snoozeHorario,
-        });
-      }, safeMinutes * 60 * 1000);
-
-      snoozeTimeoutsRef.current.set(ev.id_evento, timeoutId);
+      snoozeTimeoutsRef.current.set(liveEv.id_evento, timeoutId);
     },
     [
-      markKeysDispatched,
+      fireSnoozedAlarmInForeground,
+      showBanner,
       suppressCurrentAlarmOccurrence,
       updateActiveRingingAlarm,
     ]
@@ -413,7 +501,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         stopNativeAlarmSound();
         return;
       }
-      scheduleSnoozeForEvent(current.ev, current.animaisNomes, minutes);
+      scheduleSnoozeForEvent(
+        current.ev,
+        current.animaisNomes,
+        minutes,
+        undefined,
+        current.triggerAtMs
+      );
     },
     [scheduleSnoozeForEvent]
   );
@@ -430,12 +524,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     updateActiveRingingAlarm(null);
     snoozeTimeoutsRef.current.forEach((timeoutId) => clearTimeout(timeoutId));
     snoozeTimeoutsRef.current.clear();
-    snoozedUntilByEventRef.current.clear();
+    clearAllSnoozeTargets();
     dismissedRingKeysRef.current.clear();
     void cancelAllExpoSnoozeAlarms();
     setActiveTabState('Home');
     setVaccineFilterAnimalId(null);
-  }, [dismissBanner, updateActiveRingingAlarm]);
+  }, [clearAllSnoozeTargets, dismissBanner, updateActiveRingingAlarm]);
 
   const applyGetAllPayload = useCallback((payload: GetAllResponse) => {
     const [userData, animaisObj, eventosObj, dicasObj, propagandaObj] = payload;
@@ -582,7 +676,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     (
       ev: Evento,
       dedupeKey?: string,
-      skipImmediateNotif = false
+      skipImmediateNotif = false,
+      triggerAtMs?: number
     ) => {
       if (isEventSnoozeSuppressed(ev.id_evento)) return;
       if (dedupeKey) {
@@ -590,6 +685,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       }
 
       const nowMs = Date.now();
+      const effectiveTriggerMs =
+        triggerAtMs ??
+        getEffectiveEventDateTimeMs(ev, nowMs, RECENT_WINDOW_MS) ??
+        nowMs;
+      const originalHorario = ev.horario || formatTimeHHMM(effectiveTriggerMs);
       const keysToMark: string[] = [];
       if (dedupeKey) keysToMark.push(dedupeKey);
       keysToMark.push(
@@ -611,7 +711,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
             data: {
               id_evento: ev.id_evento,
               titulo: ev.titulo,
-              horario: ev.horario || '09:00',
+              horario: originalHorario,
+              originalHorario,
               animaisNomes,
               frequencia: ev.frequencia || '',
               data: ev.data,
@@ -625,7 +726,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       updateActiveRingingAlarm({
         ev,
         animaisNomes,
-        horario: ev.horario || '09:00',
+        horario: originalHorario,
+        originalHorario,
+        triggerAtMs: effectiveTriggerMs,
+        isSnooze: false,
       });
     },
     [
@@ -691,7 +795,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           markKeysDispatched([payload.snoozeId]);
           dismissedRingKeysRef.current.add(payload.snoozeId);
         }
-        scheduleSnoozeForEvent(fallbackEvent, animaisNomes, 5, payload.ringKey);
+        scheduleSnoozeForEvent(
+          fallbackEvent,
+          animaisNomes,
+          5,
+          payload.ringKey,
+          payload.snoozeTargetMs
+        );
         return;
       }
 
@@ -727,13 +837,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           currentTarget &&
           currentTarget <= (payload.snoozeTargetMs || Date.now()) + 1500
         ) {
-          snoozedUntilByEventRef.current.delete(fallbackEvent.id_evento);
+          deleteSnoozeTarget(fallbackEvent.id_evento);
         }
+        const snoozeTriggerMs = payload.snoozeTargetMs || Date.now();
+        const originalHorario =
+          matched?.horario ||
+          payload.originalHorario ||
+          fallbackEvent.horario ||
+          '09:00';
         void startNativeAlarmSound();
         updateActiveRingingAlarm({
           ev: fallbackEvent,
           animaisNomes,
-          horario: payload.horario || formatTimeHHMM(Date.now()),
+          horario: payload.horario || formatTimeHHMM(snoozeTriggerMs),
+          originalHorario,
+          triggerAtMs: snoozeTriggerMs,
+          isSnooze: true,
         });
         return;
       }
@@ -765,16 +884,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         effectiveRingKey ? [effectiveRingKey, ...occKeys] : occKeys
       );
 
+      const effectiveTriggerMs =
+        getEffectiveEventDateTimeMs(fallbackEvent, nowMs, RECENT_WINDOW_MS) ??
+        nowMs;
+      const originalHorario =
+        fallbackEvent.horario || payload.horario || '09:00';
       void startNativeAlarmSound();
       updateActiveRingingAlarm({
         ev: fallbackEvent,
         animaisNomes,
-        horario: fallbackEvent.horario || payload.horario || '09:00',
+        horario: originalHorario,
+        originalHorario,
+        triggerAtMs: effectiveTriggerMs,
+        isSnooze: false,
       });
     },
     [
       animais,
       clearSnoozeForEvent,
+      deleteSnoozeTarget,
       isEventSnoozeSuppressed,
       markKeysDispatched,
       scheduleSnoozeForEvent,
@@ -843,7 +971,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       activeSnoozes.forEach((targetMs, eventId) => {
         const current = snoozedUntilByEventRef.current.get(eventId) || 0;
         if (targetMs > nowMs && targetMs > current) {
-          snoozedUntilByEventRef.current.set(eventId, targetMs);
+          setSnoozeTarget(eventId, targetMs);
         }
       });
 
@@ -863,6 +991,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     const evaluateDueReminders = () => {
       if (eventos.length === 0) return;
       const nowMs = Date.now();
+
+      // Verifica sonecas pendentes caso o timer JS tenha sofrido pausa pelo SO
+      const pendingSnoozes = Array.from(snoozedUntilByEventRef.current.entries());
+      for (const [eventId, snoozeTargetMs] of pendingSnoozes) {
+        const diffMs = nowMs - snoozeTargetMs;
+        if (diffMs >= 0 && diffMs <= RECENT_WINDOW_MS) {
+          fireSnoozedAlarmInForeground(eventId, snoozeTargetMs);
+        } else if (diffMs > RECENT_WINDOW_MS) {
+          deleteSnoozeTarget(eventId);
+        }
+      }
+
       for (const ev of eventos) {
         const channels = getAcceptedChannels(ev, usuario);
         const isActiveAlarm = ev.tipo_evento === 'Alarme' && ev.alarme_ligado;
@@ -900,7 +1040,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
             diffMs <= RECENT_WINDOW_MS &&
             !dispatchedKeysRef.current.has(ringKey)
           ) {
-            triggerAlarmRingInternal(ev, ringKey);
+            triggerAlarmRingInternal(ev, ringKey, false, eventMs);
           }
         }
       }
@@ -950,14 +1090,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         ) {
           const timerId = setTimeout(() => {
             if (isEventSnoozeSuppressed(ev.id_evento)) return;
-            triggerAlarmRingInternal(ev, ringKey);
+            triggerAlarmRingInternal(ev, ringKey, false, eventMs);
           }, delayMs + 50);
           timers.push(timerId);
         }
       }
     }
 
-    const intervalId = setInterval(evaluateDueReminders, 10_000);
+    const intervalId = setInterval(evaluateDueReminders, 5_000);
     const appStateSub = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active') {
         void hydrateSnoozesAndEvaluate(false);
@@ -973,9 +1113,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   }, [
     accessToken,
     animais,
+    deleteSnoozeTarget,
     dispatchReminderInternal,
     eventos,
+    fireSnoozedAlarmInForeground,
     isEventSnoozeSuppressed,
+    setSnoozeTarget,
     triggerAlarmRingInternal,
     usuario,
   ]);
@@ -1286,6 +1429,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       vaccineFilterAnimalId,
       activeBanner,
       activeRingingAlarm,
+      snoozedAlarms,
       activePhotoViewer,
       openPhotoViewer,
       closePhotoViewer,
@@ -1326,6 +1470,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       vaccineFilterAnimalId,
       activeBanner,
       activeRingingAlarm,
+      snoozedAlarms,
       activePhotoViewer,
       openPhotoViewer,
       closePhotoViewer,

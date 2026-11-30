@@ -15,9 +15,22 @@ import {
   PERMISSION_EVENT,
   initNativeNotifications,
   syncNativeReminders,
+  type NativeNotificationActionEvent,
 } from '../services/nativeNotifications';
 import {
+  cancelAllNativeFullScreenAlarms,
+  cancelNativeAlarmSnooze,
+  getActiveNativeAlarm,
+  getNativeSnoozedAlarms,
+  isNativeAlarmPluginAvailable,
+  snoozeNativeAlarm,
+  stopNativeAlarmRinging,
+  subscribeNativeAlarmEvents,
+  type NativeAlarmPayload,
+} from '../services/nativeAlarm';
+import {
   REMINDER_OFFSETS,
+  computeSnoozeTriggerAtMs,
   formatReminderNotification,
   formatTimeHHMM,
   getAcceptedChannels,
@@ -73,6 +86,10 @@ export interface ActiveRingingAlarm {
   ev: Evento;
   animaisNomes: string;
   horario: string;
+  originalHorario: string;
+  triggerAtMs: number;
+  isSnooze?: boolean;
+  source?: 'web' | 'native';
 }
 
 interface AppContextValue {
@@ -89,6 +106,7 @@ interface AppContextValue {
   vaccineFilterAnimalId: string | null;
   activeBanner: ActiveNotificationBanner | null;
   activeRingingAlarm: ActiveRingingAlarm | null;
+  snoozedAlarms: Record<string, number>;
   activePhotoViewer: ActivePhotoViewer | null;
   openPhotoViewer: (src: string, title?: string) => void;
   closePhotoViewer: () => void;
@@ -178,6 +196,17 @@ function saveStoredSnoozedAlarms(map: Map<string, number>): void {
   }
 }
 
+function snoozeMapToRecord(map: Map<string, number>): Record<string, number> {
+  const nowMs = Date.now();
+  const rec: Record<string, number> = {};
+  map.forEach((ts, id) => {
+    if (id && Number.isFinite(ts) && ts > nowMs - 30_000) {
+      rec[id] = ts;
+    }
+  });
+  return rec;
+}
+
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [isInitializing, setIsInitializing] = useState(true);
   const [isLoading, setIsLoading] = useState(false);
@@ -199,9 +228,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const bannerTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const snoozeTimeoutsRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const snoozedUntilByEventRef = useRef<Map<string, number>>(loadStoredSnoozedAlarms());
+  const [snoozedAlarms, setSnoozedAlarms] = useState<Record<string, number>>(() =>
+    snoozeMapToRecord(snoozedUntilByEventRef.current)
+  );
   const activeRingingAlarmRef = useRef<ActiveRingingAlarm | null>(null);
   const eventosRef = useRef<Evento[]>(eventos);
   eventosRef.current = eventos;
+  const animaisRef = useRef<Animal[]>(animais);
+  animaisRef.current = animais;
+  const [nativeSyncTick, setNativeSyncTick] = useState(0);
+  const bumpNativeSync = useCallback(() => {
+    if (IS_NATIVE) setNativeSyncTick((n) => n + 1);
+  }, []);
+
+  const syncSnoozedState = useCallback(() => {
+    saveStoredSnoozedAlarms(snoozedUntilByEventRef.current);
+    setSnoozedAlarms(snoozeMapToRecord(snoozedUntilByEventRef.current));
+  }, []);
 
   const updateActiveRingingAlarm = useCallback((next: ActiveRingingAlarm | null) => {
     activeRingingAlarmRef.current = next;
@@ -255,18 +298,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [markKeysDispatched]
   );
 
-  const isEventSnoozeSuppressed = useCallback((id_evento: string, nowMs = Date.now()) => {
-    const snoozeUntil = snoozedUntilByEventRef.current.get(id_evento);
-    if (!snoozeUntil) return false;
-    if (nowMs >= snoozeUntil - 1500) {
-      if (nowMs > snoozeUntil + 30_000) {
-        snoozedUntilByEventRef.current.delete(id_evento);
-        saveStoredSnoozedAlarms(snoozedUntilByEventRef.current);
+  const isEventSnoozeSuppressed = useCallback(
+    (id_evento: string, nowMs = Date.now()) => {
+      const snoozeUntil = snoozedUntilByEventRef.current.get(id_evento);
+      if (!snoozeUntil) return false;
+      if (nowMs >= snoozeUntil - 1500) {
+        if (nowMs > snoozeUntil + RECENT_WINDOW_MS) {
+          snoozedUntilByEventRef.current.delete(id_evento);
+          syncSnoozedState();
+        }
+        return false;
       }
-      return false;
-    }
-    return true;
-  }, []);
+      return true;
+    },
+    [syncSnoozedState]
+  );
 
   const clearSnoozeForEvent = useCallback(
     (id_evento: string) => {
@@ -275,15 +321,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         clearTimeout(existingTimeout);
         snoozeTimeoutsRef.current.delete(id_evento);
       }
+      void cancelNativeAlarmSnooze(id_evento);
       if (snoozedUntilByEventRef.current.delete(id_evento)) {
-        saveStoredSnoozedAlarms(snoozedUntilByEventRef.current);
+        syncSnoozedState();
+        bumpNativeSync();
       }
       if (activeRingingAlarmRef.current?.ev.id_evento === id_evento) {
         stopAlarmChime();
+        void stopNativeAlarmRinging();
         updateActiveRingingAlarm(null);
       }
     },
-    [updateActiveRingingAlarm]
+    [bumpNativeSync, syncSnoozedState, updateActiveRingingAlarm]
   );
 
   const suppressCurrentAlarmOccurrence = useCallback(
@@ -298,14 +347,89 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       markKeysDispatched(keys);
       if (snoozeUntilMs) {
         snoozedUntilByEventRef.current.set(ev.id_evento, snoozeUntilMs);
-        saveStoredSnoozedAlarms(snoozedUntilByEventRef.current);
+        syncSnoozedState();
       }
     },
-    [markKeysDispatched]
+    [markKeysDispatched, syncSnoozedState]
+  );
+
+  const fireWebSnoozedAlarm = useCallback(
+    (eventId: string, snoozeUntilMs: number, fallbackAnimaisNomes?: string) => {
+      const existingTimeout = snoozeTimeoutsRef.current.get(eventId);
+      if (existingTimeout) {
+        clearTimeout(existingTimeout);
+        snoozeTimeoutsRef.current.delete(eventId);
+      }
+
+      const stillActive = eventosRef.current.find(
+        (item) =>
+          item.id_evento === eventId &&
+          item.tipo_evento === 'Alarme' &&
+          item.alarme_ligado
+      );
+      if (!stillActive) {
+        if (snoozedUntilByEventRef.current.delete(eventId)) {
+          syncSnoozedState();
+          bumpNativeSync();
+        }
+        return;
+      }
+
+      const snoozeId = `alarm-snooze-${eventId}-${snoozeUntilMs}`;
+      if (dispatchedKeysRef.current.has(snoozeId)) return;
+      markKeysDispatched([snoozeId]);
+
+      const currentTarget = snoozedUntilByEventRef.current.get(eventId);
+      if (currentTarget && currentTarget <= snoozeUntilMs + 1500) {
+        snoozedUntilByEventRef.current.delete(eventId);
+        syncSnoozedState();
+      }
+
+      const snoozeHorario = formatTimeHHMM(snoozeUntilMs);
+      const animaisNomes =
+        fallbackAnimaisNomes || getEventAnimalNames(stillActive, animaisRef.current);
+
+      startAlarmChime();
+      showBrowserNotification(
+        '⏰ Alarme PetMood (Soneca)',
+        `${stillActive.titulo} (${animaisNomes}) • ${snoozeHorario}`,
+        snoozeId,
+        { isAlarm: true, notScheduled: true }
+      );
+      updateActiveRingingAlarm({
+        ev: stillActive,
+        animaisNomes,
+        horario: snoozeHorario,
+        originalHorario: stillActive.horario || snoozeHorario,
+        triggerAtMs: snoozeUntilMs,
+        isSnooze: true,
+        source: 'web',
+      });
+    },
+    [bumpNativeSync, markKeysDispatched, syncSnoozedState, updateActiveRingingAlarm]
+  );
+
+  const scheduleWebSnoozeTimeout = useCallback(
+    (eventId: string, snoozeUntilMs: number, animaisNomes?: string) => {
+      if (isNativeAlarmPluginAvailable()) return;
+      const existingTimeout = snoozeTimeoutsRef.current.get(eventId);
+      if (existingTimeout) {
+        clearTimeout(existingTimeout);
+        snoozeTimeoutsRef.current.delete(eventId);
+      }
+      const delayMs = Math.max(250, snoozeUntilMs - Date.now());
+      if (delayMs > MAX_TIMEOUT_HORIZON_MS) return;
+      const timeoutId = setTimeout(() => {
+        fireWebSnoozedAlarm(eventId, snoozeUntilMs, animaisNomes);
+      }, delayMs);
+      snoozeTimeoutsRef.current.set(eventId, timeoutId);
+    },
+    [fireWebSnoozedAlarm]
   );
 
   const dismissRingingAlarm = useCallback(() => {
     stopAlarmChime();
+    void stopNativeAlarmRinging();
     const current = activeRingingAlarmRef.current;
     updateActiveRingingAlarm(null);
     if (current) {
@@ -319,13 +443,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       stopAlarmChime();
       const current = activeRingingAlarmRef.current;
       updateActiveRingingAlarm(null);
-      if (!current) return;
+      if (!current) {
+        void stopNativeAlarmRinging();
+        return;
+      }
 
-      const safeMinutes = Math.max(1, minutes);
+      const safeMinutes = Math.max(1, Math.round(minutes));
       const nowMs = Date.now();
-      const snoozeUntilMs = nowMs + safeMinutes * 60 * 1000;
-      const snoozeId = `alarm-snooze-${current.ev.id_evento}-${snoozeUntilMs}`;
+      const snoozeUntilMs = computeSnoozeTriggerAtMs(
+        current.triggerAtMs,
+        nowMs,
+        safeMinutes,
+        current.horario || current.ev.horario
+      );
       const snoozeHorario = formatTimeHHMM(snoozeUntilMs);
+      const originalHorario =
+        current.originalHorario || current.ev.horario || current.horario || snoozeHorario;
 
       const existingTimeout = snoozeTimeoutsRef.current.get(current.ev.id_evento);
       if (existingTimeout) {
@@ -335,47 +468,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       suppressCurrentAlarmOccurrence(current.ev, nowMs, snoozeUntilMs);
 
-      const snapshot = current;
-      const timeoutId = setTimeout(() => {
-        snoozeTimeoutsRef.current.delete(snapshot.ev.id_evento);
-        const stillActive = eventosRef.current.find(
-          (item) =>
-            item.id_evento === snapshot.ev.id_evento &&
-            item.tipo_evento === 'Alarme' &&
-            item.alarme_ligado
-        );
-        if (!stillActive) {
-          if (snoozedUntilByEventRef.current.delete(snapshot.ev.id_evento)) {
-            saveStoredSnoozedAlarms(snoozedUntilByEventRef.current);
-          }
-          return;
-        }
-        if (dispatchedKeysRef.current.has(snoozeId)) return;
-        markKeysDispatched([snoozeId]);
+      showBanner({
+        id: `snooze-banner-${current.ev.id_evento}-${snoozeUntilMs}`,
+        title: `Soneca ativada (+${safeMinutes} min)`,
+        message: `${current.ev.titulo} tocará novamente às ${snoozeHorario} (horário padrão ${originalHorario}).`,
+        channels: ['app'],
+        janelaLabel: snoozeHorario,
+      });
 
-        const currentTarget = snoozedUntilByEventRef.current.get(snapshot.ev.id_evento);
-        if (currentTarget && currentTarget <= snoozeUntilMs + 1500) {
-          snoozedUntilByEventRef.current.delete(snapshot.ev.id_evento);
-          saveStoredSnoozedAlarms(snoozedUntilByEventRef.current);
-        }
-
-        startAlarmChime();
-        showBrowserNotification(
-          '⏰ Alarme PetMood (Soneca)',
-          `${stillActive.titulo} (${snapshot.animaisNomes}) • ${snoozeHorario}`,
-          snoozeId,
-          { isAlarm: true, notScheduled: true }
-        );
-        updateActiveRingingAlarm({
-          ev: stillActive,
-          animaisNomes: snapshot.animaisNomes,
-          horario: snoozeHorario,
+      // When native PetMoodAlarm plugin is available, atomically stop ringing and schedule
+      // the snooze directly in Android AlarmManager so it fires even if the user immediately
+      // locks the screen or the app is still initializing.
+      if (isNativeAlarmPluginAvailable()) {
+        void snoozeNativeAlarm({
+          eventId: current.ev.id_evento,
+          title: current.ev.titulo,
+          animals: current.animaisNomes,
+          timeLabel: snoozeHorario,
+          originalTimeLabel: originalHorario,
+          frequency: current.ev.frequencia || '',
+          triggerAtMs: snoozeUntilMs,
+          minutes: safeMinutes,
         });
-      }, safeMinutes * 60 * 1000);
+        return;
+      }
 
-      snoozeTimeoutsRef.current.set(snapshot.ev.id_evento, timeoutId);
+      void stopNativeAlarmRinging();
+      bumpNativeSync();
+      scheduleWebSnoozeTimeout(current.ev.id_evento, snoozeUntilMs, current.animaisNomes);
     },
-    [markKeysDispatched, suppressCurrentAlarmOccurrence, updateActiveRingingAlarm]
+    [
+      bumpNativeSync,
+      scheduleWebSnoozeTimeout,
+      showBanner,
+      suppressCurrentAlarmOccurrence,
+      updateActiveRingingAlarm,
+    ]
   );
 
   const resetSessionState = useCallback(() => {
@@ -387,14 +515,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setPropagandas([]);
     dismissBanner();
     stopAlarmChime();
+    void stopNativeAlarmRinging();
+    void cancelAllNativeFullScreenAlarms();
     updateActiveRingingAlarm(null);
     snoozeTimeoutsRef.current.forEach((timeoutId) => clearTimeout(timeoutId));
     snoozeTimeoutsRef.current.clear();
     snoozedUntilByEventRef.current.clear();
-    saveStoredSnoozedAlarms(snoozedUntilByEventRef.current);
+    syncSnoozedState();
     setActiveTabState('Home');
     setVaccineFilterAnimalId(null);
-  }, [dismissBanner, updateActiveRingingAlarm]);
+  }, [dismissBanner, syncSnoozedState, updateActiveRingingAlarm]);
 
   const applyGetAllPayload = useCallback((payload: GetAllResponse) => {
     const [userData, animaisObj, eventosObj, dicasObj, propagandaObj] = payload;
@@ -452,17 +582,187 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [applyGetAllPayload, resetSessionState]);
 
-  // Android app: OS-scheduled reminders, notification taps, resume and the back button.
-  const [nativeSyncTick, setNativeSyncTick] = useState(0);
+  // Android app: OS-scheduled reminders & alarms, notification actions, resume and back button.
   const activeTabRef = useRef<AuthenticatedTab>('Home');
   activeTabRef.current = activeTab;
+  const handleNativeActionRef = useRef<(action: NativeNotificationActionEvent) => void>(() => {});
+  handleNativeActionRef.current = (action) => {
+    const targetEv = action.eventId
+      ? eventosRef.current.find((item) => item.id_evento === action.eventId) ?? null
+      : null;
+
+    if (action.actionId === 'dismiss' && targetEv) {
+      stopAlarmChime();
+      void stopNativeAlarmRinging();
+      updateActiveRingingAlarm(null);
+      suppressCurrentAlarmOccurrence(targetEv, Date.now());
+      clearSnoozeForEvent(targetEv.id_evento);
+      return;
+    }
+
+    if (action.actionId === 'snooze' && targetEv) {
+      stopAlarmChime();
+      updateActiveRingingAlarm(null);
+      const nowMs = Date.now();
+      const baseMs =
+        snoozedUntilByEventRef.current.get(targetEv.id_evento) ??
+        getEffectiveEventDateTimeMs(targetEv, nowMs, RECENT_WINDOW_MS);
+      const snoozeUntilMs = computeSnoozeTriggerAtMs(baseMs, nowMs, 5, targetEv.horario);
+      suppressCurrentAlarmOccurrence(targetEv, nowMs, snoozeUntilMs);
+      if (isNativeAlarmPluginAvailable()) {
+        const snoozeHorario = formatTimeHHMM(snoozeUntilMs);
+        void snoozeNativeAlarm({
+          eventId: targetEv.id_evento,
+          title: targetEv.titulo,
+          animals: getEventAnimalNames(targetEv, animaisRef.current),
+          timeLabel: snoozeHorario,
+          originalTimeLabel: targetEv.horario || snoozeHorario,
+          frequency: targetEv.frequencia || '',
+          triggerAtMs: snoozeUntilMs,
+          minutes: 5,
+        });
+      } else {
+        void stopNativeAlarmRinging();
+        bumpNativeSync();
+      }
+      return;
+    }
+
+    setActiveTabState('Eventos');
+  };
+
+  const handleNativeWakeAlarmRef = useRef<(alarm: NativeAlarmPayload) => void>(() => {});
+  handleNativeWakeAlarmRef.current = (alarm) => {
+    const matched = alarm.eventId
+      ? eventosRef.current.find((item) => item.id_evento === alarm.eventId) ?? null
+      : null;
+
+    const nowMs = Date.now();
+    const originalHorario =
+      matched?.horario ||
+      alarm.originalTimeLabel ||
+      alarm.timeLabel ||
+      formatTimeHHMM(alarm.triggerAtMs || nowMs);
+    const displayHorario = alarm.timeLabel || originalHorario || formatTimeHHMM(nowMs);
+
+    const fallbackEv: Evento = matched ?? {
+      id_evento: alarm.eventId || `native-alarm-${alarm.id}`,
+      id_usuario: '',
+      titulo: alarm.title || 'Alarme PetMood',
+      tipo_evento: 'Alarme',
+      animal: [],
+      data: '',
+      horario: originalHorario,
+      local: '',
+      veterinario: '',
+      frequencia: (alarm.frequency as Evento['frequencia']) || '',
+      alarme_ligado: true,
+      anotacao: '',
+      notificacao_app: true,
+      notificacao_whatsapp: false,
+    };
+
+    if (matched) {
+      const keysToMark = getEventOccurrenceSuppressionKeys(matched, nowMs, RECENT_WINDOW_MS);
+      markKeysDispatched(keysToMark);
+    }
+
+    // If a snoozed alarm just started ringing, clear its pending snooze countdown from UI state.
+    if (alarm.isSnooze && fallbackEv.id_evento) {
+      const existingSnooze = snoozedUntilByEventRef.current.get(fallbackEv.id_evento);
+      if (existingSnooze && existingSnooze <= (alarm.triggerAtMs || nowMs) + 2000) {
+        snoozedUntilByEventRef.current.delete(fallbackEv.id_evento);
+        syncSnoozedState();
+      }
+    }
+
+    // Native PetMoodAlarmService is already playing the Android USAGE_ALARM ringtone + vibration.
+    stopAlarmChime();
+    updateActiveRingingAlarm({
+      ev: fallbackEv,
+      animaisNomes: alarm.animals || 'Seu pet',
+      horario: displayHorario,
+      originalHorario,
+      triggerAtMs: alarm.triggerAtMs || nowMs,
+      isSnooze: Boolean(alarm.isSnooze),
+      source: 'native',
+    });
+  };
+
+  const handleNativeWakeDismissRef = useRef<(eventId: string) => void>(() => {});
+  handleNativeWakeDismissRef.current = (eventId) => {
+    stopAlarmChime();
+    updateActiveRingingAlarm(null);
+    if (!eventId) return;
+    const targetEv = eventosRef.current.find((item) => item.id_evento === eventId);
+    if (targetEv) {
+      suppressCurrentAlarmOccurrence(targetEv, Date.now());
+    }
+    clearSnoozeForEvent(eventId);
+  };
+
+  const handleNativeWakeSnoozeRef = useRef<(eventId: string, snoozeUntilMs: number) => void>(
+    () => {}
+  );
+  handleNativeWakeSnoozeRef.current = (eventId, snoozeUntilMs) => {
+    stopAlarmChime();
+    updateActiveRingingAlarm(null);
+    if (!eventId || !Number.isFinite(snoozeUntilMs) || snoozeUntilMs <= Date.now()) return;
+    const targetEv = eventosRef.current.find((item) => item.id_evento === eventId);
+    if (targetEv) {
+      suppressCurrentAlarmOccurrence(targetEv, Date.now(), snoozeUntilMs);
+    } else {
+      snoozedUntilByEventRef.current.set(eventId, snoozeUntilMs);
+      syncSnoozedState();
+    }
+  };
 
   useEffect(() => {
     if (!IS_NATIVE) return;
     const bump = () => setNativeSyncTick((n) => n + 1);
-    void initNativeNotifications(() => setActiveTabState('Eventos')).then(bump);
+    const hydrateNativeAlarms = () => {
+      void getActiveNativeAlarm().then((alarm) => {
+        if (alarm) {
+          handleNativeWakeAlarmRef.current(alarm);
+        }
+      });
+      void getNativeSnoozedAlarms().then((snoozes) => {
+        if (snoozes.length === 0) return;
+        const nowMs = Date.now();
+        let changed = false;
+        snoozes.forEach((item) => {
+          if (item.eventId && item.triggerAtMs > nowMs + 1000) {
+            const existing = snoozedUntilByEventRef.current.get(item.eventId);
+            if (!existing || item.triggerAtMs > existing) {
+              snoozedUntilByEventRef.current.set(item.eventId, item.triggerAtMs);
+              changed = true;
+            }
+          }
+        });
+        if (changed) {
+          syncSnoozedState();
+        }
+      });
+    };
+
+    void initNativeNotifications((action) => handleNativeActionRef.current(action)).then(bump);
+    hydrateNativeAlarms();
+
+    let cleanupNativeAlarmListeners: (() => void) | null = null;
+    void subscribeNativeAlarmEvents({
+      onTriggered: (alarm) => handleNativeWakeAlarmRef.current(alarm),
+      onDismissed: (eventId) => handleNativeWakeDismissRef.current(eventId),
+      onSnoozed: (eventId, snoozeUntilMs) =>
+        handleNativeWakeSnoozeRef.current(eventId, snoozeUntilMs),
+    }).then((unsub) => {
+      cleanupNativeAlarmListeners = unsub;
+    });
+
     window.addEventListener(PERMISSION_EVENT, bump);
-    const resume = CapApp.addListener('resume', bump);
+    const resume = CapApp.addListener('resume', () => {
+      hydrateNativeAlarms();
+      bump();
+    });
     const back = CapApp.addListener('backButton', () => {
       if (activeTabRef.current !== 'Home') {
         setActiveTabState('Home');
@@ -472,16 +772,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
     return () => {
       window.removeEventListener(PERMISSION_EVENT, bump);
+      cleanupNativeAlarmListeners?.();
       void resume.then((h) => h.remove());
       void back.then((h) => h.remove());
     };
-  }, []);
+  }, [syncSnoozedState]);
 
   useEffect(() => {
-    if (!IS_NATIVE) return;
+    // CRITICAL: Do not sync/cancel native alarms while session bootstrap is still initializing
+    // (e.g. cold start when an alarm wakes the phone over the lock screen).
+    if (!IS_NATIVE || isInitializing) return;
     const loggedIn = Boolean(accessToken && usuario);
-    void syncNativeReminders(loggedIn ? eventos : [], animais, loggedIn ? usuario : null);
-  }, [accessToken, animais, eventos, usuario, nativeSyncTick]);
+    void syncNativeReminders(
+      loggedIn ? eventos : [],
+      animais,
+      loggedIn ? usuario : null,
+      loggedIn ? snoozedUntilByEventRef.current : undefined
+    );
+  }, [accessToken, animais, eventos, isInitializing, usuario, nativeSyncTick]);
 
   const dispatchReminderInternal = useCallback(
     async (
@@ -555,7 +863,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const triggerAlarmRingInternal = useCallback(
-    (ev: Evento, dedupeKey?: string) => {
+    (ev: Evento, dedupeKey?: string, scheduledTriggerMs?: number) => {
       if (isEventSnoozeSuppressed(ev.id_evento)) return;
       if (dedupeKey && dispatchedKeysRef.current.has(dedupeKey)) return;
 
@@ -566,6 +874,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       markKeysDispatched(keysToMark);
 
       const animaisNomes = getEventAnimalNames(ev, animais);
+      const originalHorario = ev.horario || formatTimeHHMM(scheduledTriggerMs || nowMs);
       startAlarmChime();
       showBrowserNotification(
         '⏰ Alarme PetMood',
@@ -576,14 +885,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       updateActiveRingingAlarm({
         ev,
         animaisNomes,
-        horario: ev.horario || '09:00',
+        horario: originalHorario,
+        originalHorario,
+        triggerAtMs: scheduledTriggerMs || nowMs,
+        isSnooze: false,
+        source: 'web',
       });
     },
     [animais, isEventSnoozeSuppressed, markKeysDispatched, updateActiveRingingAlarm]
   );
 
   useEffect(() => {
-    if (!accessToken || !usuario) return;
+    if (!accessToken || !usuario || isInitializing) return;
 
     const trackedIds = new Set<string>([
       ...snoozeTimeoutsRef.current.keys(),
@@ -597,13 +910,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     orphans.forEach((orphanId) => {
       clearSnoozeForEvent(orphanId);
     });
-  }, [accessToken, clearSnoozeForEvent, eventos, usuario]);
+  }, [accessToken, clearSnoozeForEvent, eventos, isInitializing, usuario]);
 
   useEffect(() => {
     if (!accessToken || !usuario || eventos.length === 0) return;
 
     const evaluateDueReminders = () => {
       const nowMs = Date.now();
+      const nativeAlarmOwned = isNativeAlarmPluginAvailable();
+
+      // Check due snoozed alarms (resilient across tab throttling & page reloads on web)
+      let expiredChanged = false;
+      Array.from(snoozedUntilByEventRef.current.entries()).forEach(([eventId, snoozeUntilMs]) => {
+        if (nowMs > snoozeUntilMs + RECENT_WINDOW_MS) {
+          snoozedUntilByEventRef.current.delete(eventId);
+          expiredChanged = true;
+          return;
+        }
+        if (!nativeAlarmOwned && nowMs >= snoozeUntilMs - 500) {
+          fireWebSnoozedAlarm(eventId, snoozeUntilMs);
+        }
+      });
+      if (expiredChanged) {
+        syncSnoozedState();
+      }
+
       for (const ev of eventos) {
         const channels = getAcceptedChannels(ev, usuario);
         const isActiveAlarm = ev.tipo_evento === 'Alarme' && ev.alarme_ligado;
@@ -633,7 +964,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         }
 
-        if (isActiveAlarm && !snoozed) {
+        // When native PetMoodAlarm plugin is installed, AlarmManager + PetMoodAlarmService
+        // owns alarm ringing so it wakes the screen without double-triggering Web Audio.
+        if (isActiveAlarm && !snoozed && !nativeAlarmOwned) {
           const diffMs = nowMs - eventMs;
           const ringKey = getAlarmRingKey(ev.id_evento, eventMs);
           if (
@@ -641,13 +974,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             diffMs <= RECENT_WINDOW_MS &&
             !dispatchedKeysRef.current.has(ringKey)
           ) {
-            triggerAlarmRingInternal(ev, ringKey);
+            triggerAlarmRingInternal(ev, ringKey, eventMs);
           }
         }
       }
     };
 
     evaluateDueReminders();
+
+    // Ensure any pending snoozes restored from storage also have an active web timer.
+    if (!isNativeAlarmPluginAvailable()) {
+      const nowForSnooze = Date.now();
+      snoozedUntilByEventRef.current.forEach((snoozeUntilMs, eventId) => {
+        if (snoozeUntilMs > nowForSnooze && !snoozeTimeoutsRef.current.has(eventId)) {
+          scheduleWebSnoozeTimeout(eventId, snoozeUntilMs);
+        }
+      });
+    }
 
     const timers: ReturnType<typeof setTimeout>[] = [];
     const nowMs = Date.now();
@@ -679,7 +1022,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
 
-      if (isActiveAlarm) {
+      if (isActiveAlarm && !isNativeAlarmPluginAvailable()) {
         const delayMs = eventMs - nowMs;
         const ringKey = getAlarmRingKey(ev.id_evento, eventMs);
         if (
@@ -689,24 +1032,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ) {
           const timerId = setTimeout(() => {
             if (isEventSnoozeSuppressed(ev.id_evento)) return;
-            triggerAlarmRingInternal(ev, ringKey);
+            triggerAlarmRingInternal(ev, ringKey, eventMs);
           }, delayMs + 50);
           timers.push(timerId);
         }
       }
     }
 
-    const intervalId = setInterval(evaluateDueReminders, 10_000);
+    const intervalId = setInterval(evaluateDueReminders, 5_000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        evaluateDueReminders();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
       clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       timers.forEach((id) => clearTimeout(id));
     };
   }, [
     accessToken,
     dispatchReminderInternal,
     eventos,
+    fireWebSnoozedAlarm,
     isEventSnoozeSuppressed,
+    scheduleWebSnoozeTimeout,
+    syncSnoozedState,
     triggerAlarmRingInternal,
     usuario,
   ]);
@@ -970,6 +1323,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       vaccineFilterAnimalId,
       activeBanner,
       activeRingingAlarm,
+      snoozedAlarms,
       activePhotoViewer,
       openPhotoViewer,
       closePhotoViewer,
@@ -1010,6 +1364,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       vaccineFilterAnimalId,
       activeBanner,
       activeRingingAlarm,
+      snoozedAlarms,
       activePhotoViewer,
       openPhotoViewer,
       closePhotoViewer,

@@ -641,7 +641,7 @@ test('animalPdfHtml: includes all animal info, vaccines, and only matching anima
   const html = buildAnimalPdfHtml(pet, eventos);
   assert.ok(html.includes('Thor'));
   assert.ok(html.includes('Golden Retriever'));
-  assert.ok(html.includes('15-04-2023'));
+  assert.ok(html.includes('15/04/2023'));
   assert.ok(html.includes('Premier Golden'));
   assert.ok(html.includes('V10 Polivalente'));
   assert.ok(html.includes('Check-up Anual'));

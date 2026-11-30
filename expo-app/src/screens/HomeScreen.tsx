@@ -8,6 +8,7 @@ import {
   Modal,
   NativeScrollEvent,
   NativeSyntheticEvent,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -18,17 +19,20 @@ import {
   View,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
-import Svg, { Ellipse, Line, Path, Polyline } from 'react-native-svg';
+import Svg, { Circle, Ellipse, Line, Path, Polyline } from 'react-native-svg';
 import { CustomScrollView } from '../components/CustomScrollView';
+import {
+  DatePickerField,
+  DatePickerFieldHandle,
+} from '../components/DatePickerField';
 import { KeyboardAwareModalOverlay } from '../components/KeyboardAwareModalOverlay';
 import { PhotoSourceModal } from '../components/PhotoSourceModal';
 import { useApp } from '../context/AppContext';
 import { ApiError } from '../services/api';
 import { Animal, GeneroAnimal } from '../types';
-import { exportAnimalPdf } from '../utils/animalPdf';
+import { generateAnimalPdf, shareAnimalPdf } from '../utils/animalPdf';
 import {
   formatDateDisplay,
-  formatDateInputDDMMYYYY,
   toDisplayDate,
   validateDateInput,
 } from '../utils/date';
@@ -150,6 +154,7 @@ export const HomeScreen: React.FC = () => {
     useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
   const [downloadingPdf, setDownloadingPdf] = useState<boolean>(false);
+  const [pdfOptionsVisible, setPdfOptionsVisible] = useState<boolean>(false);
 
   // Campos do formulário de edição
   const [editId, setEditId] = useState<string>('');
@@ -161,6 +166,16 @@ export const HomeScreen: React.FC = () => {
   const [editRacao, setEditRacao] = useState<string>('');
   const [editObservacao, setEditObservacao] = useState<string>('');
   const [editFoto, setEditFoto] = useState<string>('');
+  const [initialEditValues, setInitialEditValues] = useState<{
+    nome: string;
+    especie: string;
+    genero: string;
+    raca: string;
+    nascimento: string;
+    racao: string;
+    observacao: string;
+    foto: string;
+  } | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
   const [editFieldErrors, setEditFieldErrors] = useState<{
     nome?: boolean;
@@ -171,7 +186,7 @@ export const HomeScreen: React.FC = () => {
 
   const editScrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
   const editNomeInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
-  const editNascimentoInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
+  const editNascimentoInputRef = useRef<DatePickerFieldHandle | null>(null);
 
   const [confirmState, setConfirmState] = useState<ConfirmDialogState>({
     visible: false,
@@ -212,31 +227,26 @@ export const HomeScreen: React.FC = () => {
 
   const openPetDetails = (pet: Animal) => {
     setSelectedPet(pet);
+    setPdfOptionsVisible(false);
     setDetailsVisible(true);
   };
 
   const handleCancelDetails = () => {
-    askConfirmation(
-      'Confirmar Cancelamento',
-      'Tem certeza que deseja cancelar e fechar as informações deste animal?',
-      () => {
-        setDetailsVisible(false);
-        setSelectedPet(null);
-      }
-    );
+    setPdfOptionsVisible(false);
+    setDetailsVisible(false);
+    setSelectedPet(null);
   };
 
-  const handleDownloadPetPdf = async () => {
+  const handleGeneratePetPdf = async () => {
     if (!selectedPet || downloadingPdf) return;
+    setPdfOptionsVisible(false);
     setDownloadingPdf(true);
     try {
-      const result = await exportAnimalPdf(selectedPet, eventos);
-      if (!result.shared && result.uri) {
-        Alert.alert(
-          'PDF gerado',
-          `A ficha completa de ${selectedPet.nome} foi gerada em PDF.`
-        );
-      }
+      await generateAnimalPdf(selectedPet, eventos);
+      Alert.alert(
+        'PDF gerado',
+        `A ficha completa de ${selectedPet.nome} foi gerada em PDF com sucesso.`
+      );
     } catch {
       Alert.alert(
         'Erro ao gerar PDF',
@@ -245,6 +255,37 @@ export const HomeScreen: React.FC = () => {
     } finally {
       setDownloadingPdf(false);
     }
+  };
+
+  const handleSharePetPdf = async () => {
+    if (!selectedPet || downloadingPdf) return;
+    setPdfOptionsVisible(false);
+    setDownloadingPdf(true);
+    try {
+      const result = await shareAnimalPdf(selectedPet, eventos);
+      if (!result.shared && result.uri) {
+        Alert.alert(
+          'PDF gerado',
+          `O compartilhamento não está disponível neste dispositivo. A ficha de ${selectedPet.nome} foi gerada em PDF.`
+        );
+      }
+    } catch {
+      Alert.alert(
+        'Erro ao compartilhar PDF',
+        'Não foi possível abrir o compartilhamento do arquivo PDF.'
+      );
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
+
+  const handleDownloadPetPdf = () => {
+    if (!selectedPet || downloadingPdf) return;
+    if (Platform.OS !== 'web') {
+      setPdfOptionsVisible(true);
+      return;
+    }
+    void handleGeneratePetPdf();
   };
 
   const handleDeletePet = () => {
@@ -275,19 +316,42 @@ export const HomeScreen: React.FC = () => {
   };
 
   const openEditForm = (pet: Animal) => {
+    const initial = {
+      nome: pet.nome || '',
+      especie: pet.especie || 'Cachorro',
+      genero: pet.genero || 'Macho',
+      raca: pet.raca || '',
+      nascimento: toDisplayDate(pet.data_nascimento),
+      racao: pet.racao || '',
+      observacao: pet.observacao || '',
+      foto: pet.foto || '',
+    };
     setEditId(pet.id_animal);
-    setEditNome(pet.nome);
-    setEditEspecie(pet.especie || 'Cachorro');
-    setEditGenero(pet.genero || 'Macho');
-    setEditRaca(pet.raca || '');
-    setEditNascimento(toDisplayDate(pet.data_nascimento));
-    setEditRacao(pet.racao || '');
-    setEditObservacao(pet.observacao || '');
-    setEditFoto(pet.foto || '');
+    setEditNome(initial.nome);
+    setEditEspecie(initial.especie);
+    setEditGenero(initial.genero);
+    setEditRaca(initial.raca);
+    setEditNascimento(initial.nascimento);
+    setEditRacao(initial.racao);
+    setEditObservacao(initial.observacao);
+    setEditFoto(initial.foto);
+    setInitialEditValues(initial);
     setEditError(null);
     setEditFieldErrors({});
     setEditModalVisible(true);
   };
+
+  const hasEditChanges = Boolean(
+    initialEditValues &&
+      (editNome !== initialEditValues.nome ||
+        editEspecie !== initialEditValues.especie ||
+        editGenero !== initialEditValues.genero ||
+        editRaca !== initialEditValues.raca ||
+        editNascimento !== initialEditValues.nascimento ||
+        editRacao !== initialEditValues.racao ||
+        editObservacao !== initialEditValues.observacao ||
+        editFoto !== initialEditValues.foto)
+  );
 
   const handleRequestEditPet = () => {
     if (!selectedPet) return;
@@ -303,6 +367,10 @@ export const HomeScreen: React.FC = () => {
   };
 
   const handleCancelEditForm = () => {
+    if (!hasEditChanges) {
+      setEditModalVisible(false);
+      return;
+    }
     askConfirmation(
       'Cancelar Edição',
       'Tem certeza que deseja cancelar a edição? As alterações não salvas serão descartadas.',
@@ -346,7 +414,7 @@ export const HomeScreen: React.FC = () => {
         setEditError('Nome, Espécie e Gênero do animal são obrigatórios.');
       } else {
         setEditError(
-          dateCheck.error || 'Informe a data de nascimento no formato dd-mm-aaaa.'
+          dateCheck.error || 'Informe a data de nascimento no formato dd/mm/aaaa.'
         );
       }
       editScrollRef.current?.scrollTo({ y: 0, animated: true });
@@ -880,24 +948,23 @@ export const HomeScreen: React.FC = () => {
                   </View>
                   <View style={[styles.formGroup, styles.flex]}>
                     <Text style={styles.formLabel}>Data de Nascimento</Text>
-                    <TextInput
+                    <DatePickerField
                       ref={editNascimentoInputRef}
                       value={editNascimento}
-                      onChangeText={(txt) => {
-                        setEditNascimento(formatDateInputDDMMYYYY(txt));
+                      onChange={(nextDate) => {
+                        setEditNascimento(nextDate);
                         if (editFieldErrors.nascimento) {
                           setEditFieldErrors((p) => ({ ...p, nascimento: false }));
                         }
                         setEditError(null);
                       }}
-                      style={[
-                        styles.formInput,
-                        editFieldErrors.nascimento && styles.inputError,
-                      ]}
-                      placeholder="dd-mm-aaaa"
-                      placeholderTextColor="#9E8A78"
-                      keyboardType="number-pad"
-                      maxLength={10}
+                      allowFuture={false}
+                      disabled={saving}
+                      hasError={Boolean(editFieldErrors.nascimento)}
+                      placeholder="dd/mm/aaaa"
+                      accessibilityLabel="Selecionar data de nascimento do animal"
+                      modalTitle="Data de Nascimento"
+                      height={42}
                     />
                   </View>
                 </View>
@@ -1101,6 +1168,167 @@ export const HomeScreen: React.FC = () => {
                 );
               })}
             </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal 2B: Opções do PDF no Mobile */}
+      <Modal
+        visible={pdfOptionsVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!downloadingPdf) setPdfOptionsVisible(false);
+        }}
+      >
+        <View style={[styles.modalOverlay, styles.confirmOverlay]}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => {
+              if (!downloadingPdf) setPdfOptionsVisible(false);
+            }}
+            accessibilityLabel="Fechar opções de PDF"
+          />
+          <View style={[styles.modalBox, styles.smallModalBox]}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Ficha em PDF</Text>
+              <TouchableOpacity
+                disabled={downloadingPdf}
+                onPress={() => setPdfOptionsVisible(false)}
+              >
+                <Text style={styles.modalClose}>×</Text>
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.confirmMessage}>
+              Escolha o que deseja fazer com a ficha completa de{' '}
+              {selectedPet?.nome || 'seu pet'}:
+            </Text>
+
+            <View style={styles.pdfOptionsList}>
+              <TouchableOpacity
+                activeOpacity={0.85}
+                disabled={downloadingPdf}
+                onPress={() => {
+                  void handleGeneratePetPdf();
+                }}
+                style={[styles.pdfOptionCard, styles.pdfOptionCardPrimary]}
+              >
+                <View
+                  style={[
+                    styles.pdfOptionIconCircle,
+                    styles.pdfOptionIconCirclePrimary,
+                  ]}
+                >
+                  <Svg width={20} height={20} viewBox="0 0 24 24" fill="none">
+                    <Path
+                      d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"
+                      stroke="#FFFFFF"
+                      strokeWidth={2.2}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    <Polyline
+                      points="7 10 12 15 17 10"
+                      stroke="#FFFFFF"
+                      strokeWidth={2.2}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    <Line
+                      x1={12}
+                      y1={15}
+                      x2={12}
+                      y2={3}
+                      stroke="#FFFFFF"
+                      strokeWidth={2.2}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </Svg>
+                </View>
+                <View style={styles.pdfOptionTextWrap}>
+                  <Text style={styles.pdfOptionTitlePrimary}>Gerar PDF</Text>
+                  <Text style={styles.pdfOptionSubtitlePrimary}>
+                    Gera o arquivo PDF imediatamente no dispositivo
+                  </Text>
+                </View>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                activeOpacity={0.85}
+                disabled={downloadingPdf}
+                onPress={() => {
+                  void handleSharePetPdf();
+                }}
+                style={[styles.pdfOptionCard, styles.pdfOptionCardSecondary]}
+              >
+                <View
+                  style={[
+                    styles.pdfOptionIconCircle,
+                    styles.pdfOptionIconCircleSecondary,
+                  ]}
+                >
+                  <Svg width={20} height={20} viewBox="0 0 24 24" fill="none">
+                    <Circle
+                      cx={18}
+                      cy={5}
+                      r={3}
+                      stroke="#D96B08"
+                      strokeWidth={2.2}
+                    />
+                    <Circle
+                      cx={6}
+                      cy={12}
+                      r={3}
+                      stroke="#D96B08"
+                      strokeWidth={2.2}
+                    />
+                    <Circle
+                      cx={18}
+                      cy={19}
+                      r={3}
+                      stroke="#D96B08"
+                      strokeWidth={2.2}
+                    />
+                    <Line
+                      x1={8.59}
+                      y1={13.51}
+                      x2={15.42}
+                      y2={17.49}
+                      stroke="#D96B08"
+                      strokeWidth={2.2}
+                      strokeLinecap="round"
+                    />
+                    <Line
+                      x1={15.41}
+                      y1={6.51}
+                      x2={8.59}
+                      y2={10.49}
+                      stroke="#D96B08"
+                      strokeWidth={2.2}
+                      strokeLinecap="round"
+                    />
+                  </Svg>
+                </View>
+                <View style={styles.pdfOptionTextWrap}>
+                  <Text style={styles.pdfOptionTitleSecondary}>
+                    Compartilhar PDF
+                  </Text>
+                  <Text style={styles.pdfOptionSubtitleSecondary}>
+                    Enviar por WhatsApp, e-mail e outros apps
+                  </Text>
+                </View>
+              </TouchableOpacity>
+            </View>
+
+            <TouchableOpacity
+              activeOpacity={0.85}
+              disabled={downloadingPdf}
+              onPress={() => setPdfOptionsVisible(false)}
+              style={[styles.pdfCancelBtn, styles.btnSecondary]}
+            >
+              <Text style={styles.btnSecondaryText}>Cancelar</Text>
+            </TouchableOpacity>
           </View>
         </View>
       </Modal>
@@ -1685,6 +1913,69 @@ const styles = StyleSheet.create({
     color: '#6E3906',
     lineHeight: 20,
     marginBottom: 8,
+  },
+  pdfOptionsList: {
+    gap: 10,
+    marginBottom: 4,
+  },
+  pdfOptionCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 14,
+    borderRadius: 16,
+  },
+  pdfOptionCardPrimary: {
+    backgroundColor: '#D96B08',
+  },
+  pdfOptionCardSecondary: {
+    backgroundColor: '#FFF8F1',
+    borderWidth: 1.5,
+    borderColor: '#D96B08',
+  },
+  pdfOptionIconCircle: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pdfOptionIconCirclePrimary: {
+    backgroundColor: 'rgba(255, 255, 255, 0.2)',
+  },
+  pdfOptionIconCircleSecondary: {
+    backgroundColor: '#FFE6CE',
+  },
+  pdfOptionTextWrap: {
+    flex: 1,
+    gap: 2,
+  },
+  pdfOptionTitlePrimary: {
+    fontSize: 14,
+    fontFamily: 'PlusJakartaSans_700Bold',
+    color: '#FFFFFF',
+  },
+  pdfOptionSubtitlePrimary: {
+    fontSize: 11.5,
+    fontFamily: 'PlusJakartaSans_500Medium',
+    color: 'rgba(255, 255, 255, 0.9)',
+  },
+  pdfOptionTitleSecondary: {
+    fontSize: 14,
+    fontFamily: 'PlusJakartaSans_700Bold',
+    color: '#8A4505',
+  },
+  pdfOptionSubtitleSecondary: {
+    fontSize: 11.5,
+    fontFamily: 'PlusJakartaSans_500Medium',
+    color: '#B8651B',
+  },
+  pdfCancelBtn: {
+    height: 42,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 4,
   },
   btnDisabled: {
     opacity: 0.55,

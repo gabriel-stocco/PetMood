@@ -1,0 +1,22 @@
+{
+  "name": "petmood-alarm",
+  "version": "1.0.0",
+  "description": "Native Android full-screen wake-up alarm plugin for PetMood",
+  "main": "index.js",
+  "module": "index.js",
+  "types": "index.d.ts",
+  "files": [
+    "android/src/main/",
+    "android/build.gradle",
+    "index.js",
+    "index.d.ts"
+  ],
+  "capacitor": {
+    "android": {
+      "src": "android"
+    }
+  },
+  "peerDependencies": {
+    "@capacitor/core": ">=8.0.0"
+  }
+}

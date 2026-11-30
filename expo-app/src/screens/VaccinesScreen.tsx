@@ -16,6 +16,10 @@ import {
 import { LinearGradient } from 'expo-linear-gradient';
 import Svg, { Path, Polygon } from 'react-native-svg';
 import { CustomScrollView } from '../components/CustomScrollView';
+import {
+  DatePickerField,
+  DatePickerFieldHandle,
+} from '../components/DatePickerField';
 import { KeyboardAwareModalOverlay } from '../components/KeyboardAwareModalOverlay';
 import { PhotoSourceModal } from '../components/PhotoSourceModal';
 import { useApp } from '../context/AppContext';
@@ -23,7 +27,6 @@ import { ApiError } from '../services/api';
 import { Vacina } from '../types';
 import {
   formatDateDisplay,
-  formatDateInputDDMMYYYY,
   toDisplayDate,
   validateDateInput,
 } from '../utils/date';
@@ -96,7 +99,7 @@ export const VaccinesScreen: React.FC = () => {
 
   const formScrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
   const vacNomeInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
-  const vacDataInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
+  const vacDataInputRef = useRef<DatePickerFieldHandle | null>(null);
 
   const uniqueSpecies = useMemo(
     () => Array.from(new Set(animais.map((a) => a.especie).filter(Boolean))),
@@ -223,7 +226,7 @@ export const VaccinesScreen: React.FC = () => {
     if (!dateCheck.valid) {
       setFieldErrors((p) => ({ ...p, data: true }));
       setFormError(
-        dateCheck.error || 'Informe uma data válida no formato dd-mm-aaaa.'
+        dateCheck.error || 'Informe uma data válida no formato dd/mm/aaaa.'
       );
       return;
     }
@@ -288,7 +291,7 @@ export const VaccinesScreen: React.FC = () => {
       });
       if (!animalErr && !nomeErr && !fotoErr && trimmedData && dataErr) {
         setFormError(
-          dateCheck.error || 'Informe uma data válida no formato dd-mm-aaaa.'
+          dateCheck.error || 'Informe uma data válida no formato dd/mm/aaaa.'
         );
       } else {
         setFormError('Nome da vacina, Data da aplicação e Foto da carteira são obrigatórios.');
@@ -764,22 +767,22 @@ export const VaccinesScreen: React.FC = () => {
 
                 <View style={styles.formGroup}>
                   <Text style={styles.formLabel}>Data da aplicação *</Text>
-                  <TextInput
+                  <DatePickerField
                     ref={vacDataInputRef}
                     value={vacData}
-                    onChangeText={(txt) => {
-                      setVacData(formatDateInputDDMMYYYY(txt));
+                    onChange={(nextDate) => {
+                      setVacData(nextDate);
                       if (fieldErrors.data) setFieldErrors((p) => ({ ...p, data: false }));
                       setFormError(null);
                     }}
-                    placeholder="dd-mm-aaaa"
-                    placeholderTextColor="#9E8A78"
-                    keyboardType="number-pad"
-                    maxLength={10}
-                    style={[
-                      styles.formInput,
-                      fieldErrors.data && styles.inputError,
-                    ]}
+                    allowFuture={false}
+                    required
+                    disabled={saving}
+                    hasError={Boolean(fieldErrors.data)}
+                    placeholder="dd/mm/aaaa"
+                    accessibilityLabel="Selecionar data da aplicação da vacina"
+                    modalTitle="Data da Aplicação"
+                    height={42}
                   />
                 </View>
 

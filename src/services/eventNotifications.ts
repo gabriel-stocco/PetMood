@@ -121,6 +121,53 @@ export function formatTimeHHMM(ms: number): string {
   return `${hh}:${mm}`;
 }
 
+/**
+ * Computes the next snooze timestamp by adding `minutes` (default 5) to the alarm's
+ * scheduled trigger time (e.g. 08:00 -> 08:05 -> 08:10). If due to late interaction
+ * or OS delay that timestamp is already <= now + 15s, advances in `minutes` steps
+ * until safely in the future.
+ */
+export function computeSnoozeTriggerAtMs(
+  baseTriggerMs: number | null | undefined,
+  nowMs = Date.now(),
+  minutes = 5,
+  fallbackHorario?: string
+): number {
+  const safeMinutes = Math.max(1, Math.round(minutes));
+  const stepMs = safeMinutes * 60 * 1000;
+
+  let base = typeof baseTriggerMs === 'number' && Number.isFinite(baseTriggerMs) && baseTriggerMs > 0
+    ? baseTriggerMs
+    : 0;
+
+  if (!base && fallbackHorario && /^\d{2}:\d{2}$/.test(fallbackHorario.trim())) {
+    const [hh, mm] = fallbackHorario.trim().split(':').map(Number);
+    if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {
+      const todayAt = new Date(nowMs);
+      todayAt.setHours(hh, mm, 0, 0);
+      // Use today's occurrence if within ±12h of now
+      if (Math.abs(nowMs - todayAt.getTime()) <= 12 * 60 * 60 * 1000) {
+        base = todayAt.getTime();
+      }
+    }
+  }
+
+  if (!base) {
+    base = nowMs;
+  }
+
+  let candidate = base + stepMs;
+  let guard = 0;
+  while (candidate <= nowMs + 15_000 && guard < 1440) {
+    candidate += stepMs;
+    guard += 1;
+  }
+  if (candidate <= nowMs + 15_000) {
+    candidate = nowMs + stepMs;
+  }
+  return candidate;
+}
+
 export function getEventOccurrenceSuppressionKeys(
   ev: Evento,
   nowMs: number,
@@ -320,6 +367,8 @@ export function showBrowserNotification(
   } = {
     body,
     tag,
+    icon: '/notification-icon.png',
+    badge: '/notification-badge.png',
     silent: false,
     renotify: Boolean(options?.isAlarm),
     requireInteraction: Boolean(options?.isAlarm),
@@ -338,7 +387,13 @@ export function showBrowserNotification(
         // Fallback below
       }
       try {
-        new window.Notification(title, { body, tag, silent: false });
+        new window.Notification(title, {
+          body,
+          tag,
+          icon: '/notification-icon.png',
+          badge: '/notification-badge.png',
+          silent: false,
+        });
       } catch {
         // Ignore browsers blocking direct constructor
       }
@@ -347,7 +402,13 @@ export function showBrowserNotification(
   }
 
   try {
-    new window.Notification(title, { body, tag, silent: false });
+    new window.Notification(title, {
+      body,
+      tag,
+      icon: '/notification-icon.png',
+      badge: '/notification-badge.png',
+      silent: false,
+    });
     return true;
   } catch {
     return false;

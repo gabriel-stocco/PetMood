@@ -16,11 +16,15 @@ import {
 import { LinearGradient } from 'expo-linear-gradient';
 import Svg, { Circle, Polyline, Rect } from 'react-native-svg';
 import { CustomScrollView } from '../components/CustomScrollView';
+import {
+  DatePickerField,
+  DatePickerFieldHandle,
+} from '../components/DatePickerField';
 import { PhotoSourceModal } from '../components/PhotoSourceModal';
 import { useApp } from '../context/AppContext';
 import { ApiError } from '../services/api';
 import { GeneroAnimal } from '../types';
-import { formatDateInputDDMMYYYY, validateDateInput } from '../utils/date';
+import { validateDateInput } from '../utils/date';
 
 const SPECIES_OPTIONS = [
   'Cachorro',
@@ -64,7 +68,7 @@ export const AddAnimalScreen: React.FC = () => {
 
   const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
   const nomeInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
-  const nascimentoInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
+  const nascimentoInputRef = useRef<DatePickerFieldHandle | null>(null);
   const racaInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
 
   const resetForm = () => {
@@ -127,7 +131,7 @@ export const AddAnimalScreen: React.FC = () => {
         setErrorMessage('Preencha os campos obrigatórios: Nome do pet, Espécie e Raça.');
       } else {
         setErrorMessage(
-          dateCheck.error || 'Data de nascimento deve estar no formato dd-mm-aaaa.'
+          dateCheck.error || 'Data de nascimento deve estar no formato dd/mm/aaaa.'
         );
       }
 
@@ -228,27 +232,22 @@ export const AddAnimalScreen: React.FC = () => {
               {/* Data de Nascimento (Opcional) */}
               <View style={styles.formGroup}>
                 <Text style={styles.label}>Data de nascimento</Text>
-                <TextInput
+                <DatePickerField
                   ref={nascimentoInputRef}
                   value={dataNascimento}
-                  onChangeText={(txt) => {
-                    setDataNascimento(formatDateInputDDMMYYYY(txt));
+                  onChange={(nextDate) => {
+                    setDataNascimento(nextDate);
                     if (fieldErrors.data_nascimento) {
                       setFieldErrors((p) => ({ ...p, data_nascimento: false }));
                     }
                   }}
-                  onFocus={() => setFocusedField('data_nascimento')}
-                  onBlur={() => setFocusedField(null)}
-                  placeholder="dd-mm-aaaa"
-                  placeholderTextColor="#9E8A78"
-                  keyboardType="number-pad"
-                  maxLength={10}
-                  editable={!submitting}
-                  style={[
-                    styles.input,
-                    focusedField === 'data_nascimento' && styles.inputFocused,
-                    fieldErrors.data_nascimento && styles.inputError,
-                  ]}
+                  allowFuture={false}
+                  disabled={submitting}
+                  hasError={Boolean(fieldErrors.data_nascimento)}
+                  placeholder="dd/mm/aaaa"
+                  accessibilityLabel="Selecionar data de nascimento do pet"
+                  modalTitle="Data de Nascimento"
+                  height={46}
                 />
               </View>
 

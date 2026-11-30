@@ -68,6 +68,33 @@ export class ApiError extends Error {
 let unauthorizedHandler: (() => void) | null = null;
 const memoryFallbackStorage: Record<string, string> = {};
 
+let pendingRequestCount = 0;
+const pendingRequestListeners = new Set<(count: number) => void>();
+
+function notifyPendingRequestListeners(): void {
+  pendingRequestListeners.forEach((listener) => {
+    try {
+      listener(pendingRequestCount);
+    } catch {
+      // ignore listener errors
+    }
+  });
+}
+
+export function getPendingRequestCount(): number {
+  return pendingRequestCount;
+}
+
+export function subscribePendingRequests(
+  listener: (count: number) => void
+): () => void {
+  pendingRequestListeners.add(listener);
+  listener(pendingRequestCount);
+  return () => {
+    pendingRequestListeners.delete(listener);
+  };
+}
+
 const MOCK_DB_META_KEY = 'petmood_mock_db_meta';
 const MOCK_DB_CHUNK_PREFIX = 'petmood_mock_db_c_';
 const MOCK_CHUNK_SIZE = 1500;
@@ -241,6 +268,8 @@ interface RequestOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
   body?: Record<string, any>;
   isProtected?: boolean;
+  /** Skip showing the global loading modal for background requests */
+  silent?: boolean;
 }
 
 async function handleUnauthorized(): Promise<void> {
@@ -254,89 +283,106 @@ async function request<T>(
   route: string,
   options: RequestOptions = {}
 ): Promise<T> {
-  const { method = 'POST', body = {}, isProtected = true } = options;
+  const {
+    method = 'POST',
+    body = {},
+    isProtected = true,
+    silent = false,
+  } = options;
 
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-
-  if (isProtected) {
-    const token = await getStoredAccessToken();
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
-    }
+  if (!silent) {
+    pendingRequestCount += 1;
+    notifyPendingRequestListeners();
   }
 
-  if (USE_MOCK_BACKEND) {
-    try {
-      await ensureNativeMockHydrated();
-      const response = await mockApiRequest(route, body, headers);
-      return response as T;
-    } catch (error) {
-      if (error instanceof MockApiError) {
-        if (isProtected && error.status === 401) {
-          await handleUnauthorized();
-        }
-        throw new ApiError(error.status, error.body.message || error.message);
+  try {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+
+    if (isProtected) {
+      const token = await getStoredAccessToken();
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
       }
-      throw new ApiError(500, 'Erro interno ao processar requisição local.');
+    }
+
+    if (USE_MOCK_BACKEND) {
+      try {
+        await ensureNativeMockHydrated();
+        const response = await mockApiRequest(route, body, headers);
+        return response as T;
+      } catch (error) {
+        if (error instanceof MockApiError) {
+          if (isProtected && error.status === 401) {
+            await handleUnauthorized();
+          }
+          throw new ApiError(error.status, error.body.message || error.message);
+        }
+        throw new ApiError(500, 'Erro interno ao processar requisição local.');
+      }
+    }
+
+    if (!API_BASE_URL) {
+      throw new ApiError(
+        0,
+        'Configure EXPO_PUBLIC_API_URL no arquivo .env para conectar ao backend.'
+      );
+    }
+
+    const normalizedRoute = route.startsWith('/') ? route : `/${route}`;
+    let url = `${API_BASE_URL}${normalizedRoute}`;
+
+    const fetchOptions: RequestInit = {
+      method,
+      headers,
+    };
+
+    if (method === 'GET') {
+      const queryEntries = Object.entries(body).filter(
+        ([, value]) => value !== undefined && value !== null && value !== ''
+      );
+      if (queryEntries.length > 0) {
+        const searchParams = new URLSearchParams();
+        queryEntries.forEach(([key, value]) => {
+          searchParams.append(key, String(value));
+        });
+        url += `?${searchParams.toString()}`;
+      }
+    } else {
+      fetchOptions.body = JSON.stringify(body);
+    }
+
+    let response: Response;
+    try {
+      response = await fetch(url, fetchOptions);
+    } catch {
+      throw new ApiError(0, 'Sem conexão. Verifique sua internet.');
+    }
+
+    let data: any = null;
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+
+    if (!response.ok) {
+      if (isProtected && response.status === 401) {
+        await handleUnauthorized();
+      }
+      const errorMessage =
+        data?.message || `Erro na requisição (${response.status}).`;
+      throw new ApiError(response.status, errorMessage);
+    }
+
+    return data as T;
+  } finally {
+    if (!silent) {
+      pendingRequestCount = Math.max(0, pendingRequestCount - 1);
+      notifyPendingRequestListeners();
     }
   }
-
-  if (!API_BASE_URL) {
-    throw new ApiError(
-      0,
-      'Configure EXPO_PUBLIC_API_URL no arquivo .env para conectar ao backend.'
-    );
-  }
-
-  const normalizedRoute = route.startsWith('/') ? route : `/${route}`;
-  let url = `${API_BASE_URL}${normalizedRoute}`;
-
-  const fetchOptions: RequestInit = {
-    method,
-    headers,
-  };
-
-  if (method === 'GET') {
-    const queryEntries = Object.entries(body).filter(
-      ([, value]) => value !== undefined && value !== null && value !== ''
-    );
-    if (queryEntries.length > 0) {
-      const searchParams = new URLSearchParams();
-      queryEntries.forEach(([key, value]) => {
-        searchParams.append(key, String(value));
-      });
-      url += `?${searchParams.toString()}`;
-    }
-  } else {
-    fetchOptions.body = JSON.stringify(body);
-  }
-
-  let response: Response;
-  try {
-    response = await fetch(url, fetchOptions);
-  } catch {
-    throw new ApiError(0, 'Sem conexão. Verifique sua internet.');
-  }
-
-  let data: any = null;
-  try {
-    data = await response.json();
-  } catch {
-    data = null;
-  }
-
-  if (!response.ok) {
-    if (isProtected && response.status === 401) {
-      await handleUnauthorized();
-    }
-    const errorMessage =
-      data?.message || `Erro na requisição (${response.status}).`;
-    throw new ApiError(response.status, errorMessage);
-  }
-
-  return data as T;
 }
 
 // ============================================================================
@@ -533,6 +579,7 @@ export async function dispatchEventNotifications(
       method: 'POST',
       body: payload,
       isProtected: true,
+      silent: true,
     }
   );
 }

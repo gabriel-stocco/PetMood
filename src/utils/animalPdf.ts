@@ -386,18 +386,128 @@ export async function buildAnimalPdfDocument(
   return doc;
 }
 
-export async function downloadAnimalPdf(pet: Animal, eventos: Evento[]): Promise<string> {
+export interface SavedPdfResult {
+  filename: string;
+  locationLabel: string;
+  uri?: string;
+}
+
+export interface SharedPdfResult {
+  filename: string;
+  shared: boolean;
+  usedDownloadFallback?: boolean;
+}
+
+export function isMobilePdfFlow(): boolean {
+  if (IS_NATIVE) return true;
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return true;
+  return navigator.maxTouchPoints > 0 && window.innerWidth <= 768;
+}
+
+export async function generateAndSaveAnimalPdf(
+  pet: Animal,
+  eventos: Evento[]
+): Promise<SavedPdfResult> {
   const doc = await buildAnimalPdfDocument(pet, eventos);
   const filename = buildAnimalPdfFilename(pet.nome);
+
   if (IS_NATIVE) {
-    // WebView downloads go nowhere: save to the app cache and open the Android share sheet.
     const base64 = doc.output('datauristring').split(',')[1] || '';
-    const saved = await Filesystem.writeFile({ path: filename, data: base64, directory: Directory.Cache });
-    await Share.share({ title: filename, files: [saved.uri], dialogTitle: 'Salvar ou enviar a ficha' }).catch(
-      () => undefined // user closed the share sheet
-    );
-    return filename;
+    const targets: Array<{ directory: Directory; path: string; label: string }> = [
+      { directory: Directory.Documents, path: `PetMood/${filename}`, label: 'Documentos/PetMood' },
+      { directory: Directory.External, path: `PetMood/${filename}`, label: 'Arquivos do PetMood' },
+      { directory: Directory.Data, path: filename, label: 'Armazenamento do aplicativo' },
+    ];
+
+    let lastError: unknown = null;
+    for (const target of targets) {
+      try {
+        const saved = await Filesystem.writeFile({
+          path: target.path,
+          data: base64,
+          directory: target.directory,
+          recursive: true,
+        });
+        return {
+          filename,
+          locationLabel: target.label,
+          uri: saved.uri,
+        };
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    throw lastError || new Error('Não foi possível salvar o PDF no dispositivo.');
   }
+
   doc.save(filename);
-  return filename;
+  return { filename, locationLabel: 'Downloads' };
+}
+
+export async function shareAnimalPdf(
+  pet: Animal,
+  eventos: Evento[]
+): Promise<SharedPdfResult> {
+  const doc = await buildAnimalPdfDocument(pet, eventos);
+  const filename = buildAnimalPdfFilename(pet.nome);
+  const title = `Ficha de ${pet.nome} - PetMood`;
+  const text = `Ficha completa de ${pet.nome} gerada pelo PetMood.`;
+
+  if (IS_NATIVE) {
+    const base64 = doc.output('datauristring').split(',')[1] || '';
+    const saved = await Filesystem.writeFile({
+      path: filename,
+      data: base64,
+      directory: Directory.Cache,
+      recursive: true,
+    });
+    try {
+      await Share.share({
+        title,
+        text,
+        files: [saved.uri],
+        dialogTitle: 'Compartilhar ficha em PDF',
+      });
+      return { filename, shared: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err ?? '');
+      if (/cancel/i.test(msg)) {
+        return { filename, shared: false };
+      }
+      throw err;
+    }
+  }
+
+  if (typeof navigator !== 'undefined' && typeof File !== 'undefined' && typeof navigator.share === 'function') {
+    const blob = doc.output('blob');
+    const file = new File([blob], filename, { type: 'application/pdf' });
+    const canShareFiles =
+      typeof navigator.canShare === 'function' ? navigator.canShare({ files: [file] }) : false;
+
+    if (canShareFiles) {
+      try {
+        await navigator.share({
+          title,
+          text,
+          files: [file],
+        });
+        return { filename, shared: true };
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return { filename, shared: false };
+        }
+        throw err;
+      }
+    }
+  }
+
+  doc.save(filename);
+  return { filename, shared: false, usedDownloadFallback: true };
+}
+
+export async function downloadAnimalPdf(pet: Animal, eventos: Evento[]): Promise<string> {
+  const result = await generateAndSaveAnimalPdf(pet, eventos);
+  return result.filename;
 }

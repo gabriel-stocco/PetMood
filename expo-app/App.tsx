@@ -1,6 +1,5 @@
-import React, { useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   Animated,
   Modal,
   PanResponder,
@@ -26,6 +25,11 @@ import {
   useApp,
 } from './src/context/AppContext';
 import { getNativeAlarmSoundLabel } from './src/services/eventNotifications';
+import { subscribePendingRequests } from './src/services/api';
+import {
+  AppSplashScreen,
+  ServerLoadingModal,
+} from './src/components/LoadingOverlay';
 import { TopNavbar } from './src/components/TopNavbar';
 import { BottomNavbar } from './src/components/BottomNavbar';
 import { PhotoViewerModal } from './src/components/PhotoViewerModal';
@@ -228,7 +232,9 @@ const MainLayout: React.FC = () => {
         userName={usuario?.nome || 'Usuário'}
         userPhoto={usuario?.foto}
         activeTab={activeTab}
-        onPressProfile={() => setActiveTab('Configuracoes')}
+        onPressProfile={() =>
+          setActiveTab(activeTab === 'Configuracoes' ? 'Home' : 'Configuracoes')
+        }
         onPressHome={() => setActiveTab('Home')}
       />
       {activeBanner ? (
@@ -254,6 +260,7 @@ const AppContent: React.FC = () => {
     dismissRingingAlarm,
     snoozeRingingAlarm,
   } = useApp();
+  const [pendingRequests, setPendingRequests] = useState<number>(0);
   const [fontsLoaded, fontError] = useFonts({
     PlusJakartaSans_400Regular,
     PlusJakartaSans_500Medium,
@@ -261,13 +268,12 @@ const AppContent: React.FC = () => {
     PlusJakartaSans_700Bold,
   });
 
+  useEffect(() => {
+    return subscribePendingRequests(setPendingRequests);
+  }, []);
+
   if ((!fontsLoaded && !fontError) || isInitializing) {
-    return (
-      <View style={styles.splashContainer}>
-        <ActivityIndicator size="large" color="#D96B08" />
-        <Text style={styles.splashText}>Carregando PetMood...</Text>
-      </View>
-    );
+    return <AppSplashScreen />;
   }
 
   return (
@@ -309,8 +315,20 @@ const AppContent: React.FC = () => {
               </Svg>
             </View>
             <Text style={styles.alarmEyebrow}>
-              Alarme Tocando • {activeRingingAlarm?.horario}
+              {activeRingingAlarm?.isSnooze
+                ? 'Soneca Tocando'
+                : 'Alarme Tocando'}{' '}
+              • {activeRingingAlarm?.horario}
             </Text>
+            {activeRingingAlarm?.isSnooze &&
+            activeRingingAlarm.originalHorario &&
+            activeRingingAlarm.originalHorario !== activeRingingAlarm.horario ? (
+              <View style={styles.alarmDefaultBadge}>
+                <Text style={styles.alarmDefaultBadgeText}>
+                  Horário padrão: {activeRingingAlarm.originalHorario}
+                </Text>
+              </View>
+            ) : null}
             <Text style={styles.alarmModalTitle}>
               {activeRingingAlarm?.ev.titulo}
             </Text>
@@ -340,6 +358,8 @@ const AppContent: React.FC = () => {
           </View>
         </View>
       </Modal>
+
+      <ServerLoadingModal visible={pendingRequests > 0} />
     </>
   );
 };
@@ -356,18 +376,6 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
-  splashContainer: {
-    flex: 1,
-    backgroundColor: '#FDF8F2',
-    justifyContent: 'center',
-    alignItems: 'center',
-    gap: 12,
-  },
-  splashText: {
-    fontSize: 15,
-    color: '#8A4505',
-    fontWeight: '600',
-  },
   authenticatedRoot: {
     flex: 1,
     backgroundColor: '#FDF8F2',
@@ -494,6 +502,19 @@ const styles = StyleSheet.create({
     fontFamily: 'PlusJakartaSans_700Bold',
     color: '#D96B08',
     textTransform: 'uppercase',
+  },
+  alarmDefaultBadge: {
+    backgroundColor: '#FFF3E6',
+    borderWidth: 1,
+    borderColor: '#F0DFCE',
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+  },
+  alarmDefaultBadgeText: {
+    fontSize: 11.5,
+    fontFamily: 'PlusJakartaSans_600SemiBold',
+    color: '#8A4505',
   },
   alarmModalTitle: {
     fontSize: 19,
